@@ -135,11 +135,15 @@ pub(crate) fn copy_db_sessions_in(
         match content::read_content_in(projects, source_id) {
             ContentState::Ready(_) => {}
             ContentState::Missing => {
-                skipped.push(json!({ "id": source_id, "error": "来源会话正文缺失" }));
+                skipped.push(
+                    json!({ "id": source_id, "error": "来源会话正文缺失", "store": conversations::STORE_DB }),
+                );
                 continue;
             }
             ContentState::Unavailable(reason) => {
-                skipped.push(json!({ "id": source_id, "error": reason }));
+                skipped.push(
+                    json!({ "id": source_id, "error": reason, "store": conversations::STORE_DB }),
+                );
                 continue;
             }
         }
@@ -159,7 +163,10 @@ pub(crate) fn copy_db_sessions_in(
                     &done.new_id,
                 ));
             }
-            Err(error) => errors.push(json!({ "id": source_id, "error": error })),
+            // `store` 让前端按**条目**取词：这一条是新库的真复制（不是切号迁移），
+            // 失败时不能笼统说成「未迁移」。
+            Err(error) => errors
+                .push(json!({ "id": source_id, "error": error, "store": conversations::STORE_DB })),
         }
     }
     Ok(json!({

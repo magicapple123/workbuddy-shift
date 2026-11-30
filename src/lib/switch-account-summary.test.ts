@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { switchAccountSummary } from "./switch-account-summary";
+import { sessionActionLabels, switchAccountSummary } from "./switch-account-summary";
 
 /**
  * 切号弹窗底部摘要：三个弹窗共用同一份文案规则，这里锁定「复制 / 同步 / 覆盖」
@@ -65,6 +65,42 @@ describe("switchAccountSummary", () => {
     );
     expect(switchAccountSummary({ copyCount: 0, syncCount: 1, overwriteCount: 1, idleHint: hint }).sub).toBe(
       "其中 1 个会替换目标账号的完整内容",
+    );
+  });
+});
+
+describe("sessionActionLabels", () => {
+  /**
+   * 会话动作的用词只有一个来源：VS Code 插件真复制，CodeBuddy IDE 是迁移（改归属，
+   * 源账号立刻看不到）。弹窗里三处文案（摘要动词 / tab 标题 / 开关标题）都从这里取值。
+   *
+   * 反例：把这三个三元改回「恒复制」（IDE 界面退回「复制会话」）时，此前 954 条前端测试
+   * 全绿——因为弹窗渲染不出来（Radix Portal 在 `renderToStaticMarkup` 下是空串）。
+   */
+  it("VS Code 插件：三处都是「复制」", () => {
+    expect(sessionActionLabels("vscode")).toEqual({
+      copyVerb: "复制",
+      copyTitle: "复制会话",
+      copyPanelTitle: "复制会话到目标账号",
+    });
+  });
+
+  it("CodeBuddy IDE：三处都是「迁移」，且不再出现「复制给 / 复制会话」", () => {
+    const labels = sessionActionLabels("codebuddy-ide");
+    expect(labels).toEqual({
+      copyVerb: "迁移",
+      copyTitle: "迁移会话到目标账号",
+      copyPanelTitle: "迁移会话到目标账号",
+    });
+    // 逐字段钉死：任一处退回「复制」都会红。
+    expect(labels.copyVerb).not.toContain("复制");
+    expect(labels.copyTitle).not.toContain("复制");
+    expect(labels.copyPanelTitle).not.toContain("复制");
+  });
+
+  it("两个客户端的用词必须不同（同一个词在两侧含义相反）", () => {
+    expect(sessionActionLabels("vscode").copyVerb).not.toBe(
+      sessionActionLabels("codebuddy-ide").copyVerb,
     );
   });
 });

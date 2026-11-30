@@ -187,7 +187,7 @@ describe("reportClientSwitchResult", () => {
     expect(options.description).toContain("已复制 1 个会话");
   });
 
-  it("迁移失败时回执按迁移口径说明，不写成「未复制」", () => {
+  it("迁移失败：失败条目的动作词按自己的 store 取（不能说成「未复制」）", () => {
     reportClientSwitchResult({
       client: "codebuddy-ide",
       nickname: "账号乙",
@@ -196,12 +196,76 @@ describe("reportClientSwitchResult", () => {
           sourceUid: "src",
           targetUid: "target",
           copied: [],
-          errors: [{ workspaceHash: "", conversationId: "c1", error: "写入失败" }],
+          // 后端新库通道的失败条目带 `store: "db"`（`copy.rs` / `conversations.rs`）。
+          errors: [{ id: "c1", error: "写入失败", store: "db" }],
         },
       },
       syncGroups: [],
       requestedSync: false,
     });
     expect(toastMock.warning.mock.calls[0][0]).toBe("已切换至「账号乙」，但部分会话未迁移");
+    expect((toastMock.warning.mock.calls[0][1] as { description: string }).description).toContain(
+      "写入失败",
+    );
+  });
+
+  it("混合场景的失败：迁移与旧格式复制同时失败时不能只挑一边说", () => {
+    reportClientSwitchResult({
+      client: "codebuddy-ide",
+      nickname: "账号乙",
+      result: {
+        sessionCopy: {
+          sourceUid: "src",
+          targetUid: "target",
+          copied: [],
+          errors: [
+            { id: "c1", error: "新库写入失败", store: "db" },
+            { workspaceHash: "w", conversationId: "c2", error: "旧目录复制失败" },
+          ],
+        },
+      },
+      syncGroups: [],
+      requestedSync: false,
+    });
+    expect(toastMock.warning.mock.calls[0][0]).toBe(
+      "已切换至「账号乙」，但部分会话未复制或迁移",
+    );
+  });
+
+  it("登记失败的标题同样按条目取词（IDE 里的旧格式会话仍是真复制）", () => {
+    reportClientSwitchResult({
+      client: "codebuddy-ide",
+      nickname: "账号乙",
+      result: {
+        sessionCopy: {
+          ...copied(0),
+          // 只有旧格式条目的登记失败：说成「已迁移但未建立关联」是错的。
+          linkErrors: [{ workspaceHash: "w", conversationId: "c1", error: "登记失败" }],
+        },
+      },
+      syncGroups: [],
+      requestedSync: false,
+    });
+    expect(toastMock.warning).toHaveBeenCalledWith("部分会话已复制但未建立关联", {
+      description: expect.stringContaining("c1：登记失败"),
+    });
+  });
+
+  it("登记失败的标题：新库条目说「已迁移」", () => {
+    reportClientSwitchResult({
+      client: "codebuddy-ide",
+      nickname: "账号乙",
+      result: {
+        sessionCopy: {
+          ...copied(0),
+          linkErrors: [{ conversationId: "c1", error: "登记失败", store: "db" }],
+        },
+      },
+      syncGroups: [],
+      requestedSync: false,
+    });
+    expect(toastMock.warning).toHaveBeenCalledWith("部分会话已迁移但未建立关联", {
+      description: expect.stringContaining("c1：登记失败"),
+    });
   });
 });

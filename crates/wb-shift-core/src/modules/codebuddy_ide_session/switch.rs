@@ -290,7 +290,10 @@ pub(super) use crate::modules::config::count_items;
 ///
 /// 新库通道不做真复制：它改的是 `conversations.user_id`，源账号随即看不到这些会话。
 /// 失败回执与前端提示都要按这个数分开说，否则「已成功复制」会误导用户。
-fn count_migrated(report: &Value) -> usize {
+///
+/// `pub(super)` 而非公开：回执路径本身不对外暴露，只让同模块的用例能直接断言这个减法
+/// （恒返回 0 时回执会退回「已成功复制」，必须有一条红灯兜住）。
+pub(super) fn count_migrated(report: &Value) -> usize {
     report
         .get("copied")
         .and_then(Value::as_array)

@@ -60,6 +60,9 @@ pub(crate) fn register_copied_in_db(
             errors.push(json!({
                 "conversationId": source_id,
                 "error": reason,
+                // 按**条目**标明通道：这条登记失败发生在新库（迁移 / 新库真复制）通道上，
+                // 前端据此把「已迁移但未建立关联」与「已复制但未建立关联」分开说。
+                "store": "db",
             }));
         }
     }

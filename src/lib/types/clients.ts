@@ -313,14 +313,30 @@ export interface VscodeSessionCopyResult {
     messages: number;
     store?: "legacy" | "db";
   }[];
-  errors?: { workspaceHash: string; conversationId: string; error: string }[];
+  /**
+   * 失败条目。新版会话库通道用 `id`（一条会话就是一行），旧目录树通道用
+   * `workspaceHash` + `conversationId`；两种都没有时按整批失败处理（只有 `error`）。
+   * `store: "db"` 表示这一条发生在新库通道（迁移 / 新库真复制），回执据此按条目取词。
+   */
+  errors?: {
+    workspaceHash?: string;
+    conversationId?: string;
+    id?: string;
+    error: string;
+    store?: "legacy" | "db";
+  }[];
   /** 索引备份根目录（便于用户找回）。 */
   backup?: string;
   /**
    * 已复制但未能建立关联的条目（复制成功、登记失败；登记失败不回滚复制）。
    * 前端据此提示「已复制但未建立关联」，不得静默当成成功。
    */
-  linkErrors?: { workspaceHash?: string; conversationId?: string; error: string }[];
+  linkErrors?: {
+    workspaceHash?: string;
+    conversationId?: string;
+    error: string;
+    store?: "legacy" | "db";
+  }[];
 }
 
 /** VS Code 插件侧「关联会话」的同步结果项（与 core 报告同形）。 */

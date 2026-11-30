@@ -32,6 +32,25 @@ export interface ClientSwitchReportInput {
  *
  * 逐字保留原两个弹窗的提示语义：不能只显示成功数，也不把跳过/未建立关联当成完整成功。
  */
+/** 报告条目里的通道标记：`db` = 新库（迁移 / 新库真复制），缺省 = 旧目录树真复制。 */
+interface StoreTagged {
+  store?: "legacy" | "db";
+}
+
+/**
+ * 一组条目的动作词（按**条目**取词，不是按客户端）。
+ *
+ * 同一个 IDE 弹窗里可能同时有「迁移」条目（新版会话库改归属）与「复制」条目（旧格式会话
+ * 留下副本）：客户端维度分不出来，只有 `store` 分得出。全 db → 迁移；全旧格式 → 复制；
+ * 两种都有 → 「复制或迁移」（`copy.rs` 的混合场景，不能只挑一边说）。
+ */
+function actionOf(items: StoreTagged[]): string {
+  const migrated = items.filter((item) => item.store === "db").length;
+  if (migrated === 0) return "复制";
+  if (migrated === items.length) return "迁移";
+  return "复制或迁移";
+}
+
 export function reportClientSwitchResult({
   client,
   nickname,
@@ -68,13 +87,14 @@ export function reportClientSwitchResult({
   /** 会话动作的完成说明（复制在前、迁移在后）；一件都没成时为 null。 */
   const doneHint = [copiedHint, migratedHint].filter(Boolean).join("；");
   const syncedHint = syncedItems.length > 0 ? `已同步 ${syncedItems.length} 个会话` : null;
-  /** 本客户端的会话动作说法：VS Code 插件真复制，CodeBuddy IDE 是迁移（改归属）。 */
-  const action = client === "vscode" ? "复制" : "迁移";
 
   if (errors.length > 0) {
-    toast.warning(`已切换至「${nickname}」，但部分会话未${action}`, {
+    // 失败条目的动作词按**它们自己的** `store` 取：IDE 弹窗里旧格式会话仍是真复制，
+    // 全说成「未迁移」是错的。
+    const failed = actionOf(errors);
+    toast.warning(`已切换至「${nickname}」，但部分会话未${failed}`, {
       description: [
-        doneHint ?? `没有会话被${action}`,
+        doneHint ?? `没有会话被${failed}`,
         `${errors.length} 个失败：${errors.map((e) => e.error).join("；")}`,
         restartHint,
       ].join("；"),
@@ -86,7 +106,7 @@ export function reportClientSwitchResult({
   }
   // 复制成功但登记失败：复制本身有效，必须提示「未建立关联」而不是当成完整成功。
   if (linkErrors.length > 0) {
-    toast.warning(`部分会话已${action}但未建立关联`, {
+    toast.warning(`部分会话已${actionOf(linkErrors)}但未建立关联`, {
       description: [
         ...linkErrors.map((item) => `${item.conversationId ?? "会话"}：${item.error}`),
         "未建立关联的会话不会出现在「关联会话」列表里。",

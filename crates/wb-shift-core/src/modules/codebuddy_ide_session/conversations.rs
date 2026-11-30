@@ -384,10 +384,8 @@ pub(super) fn conversation_account_uids_in(
 
 /// 把勾选会话在会话库里的账号归属从 `source_uid` 改到 `target_uid`。
 ///
-/// 这是**迁移**（改归属），不是复制：正文是所有账号共用的一份 JSONL，不搬文件、不改 id，
-/// 源账号随后立刻看不到这些会话——前端文案必须这么说（审计 F1）。写前先 `VACUUM INTO` 出
-/// 一份一致性备份（含 WAL），随后在单个事务里改 `conversations.user_id` 与
-/// `conversation_runtime_sources.user_id`。
+/// 这是**迁移**（改归属）：正文是各账号共用的一份 JSONL，源账号随后立刻看不到这些会话
+/// （前端文案必须这么说，审计 F1）。写前先 `VACUUM INTO` 备份，再在单个事务里改归属。
 pub(super) fn migrate_sessions(
     source_uid: &str,
     target_uid: &str,
@@ -401,8 +399,7 @@ pub(super) fn migrate_sessions(
 
 /// 迁移内核（库路径与备份 kind 根已解析），供单测注入临时目录。
 ///
-/// `backup_root` 是**kind 根**（`…/backups/codebuddy-ide-db`）：每次调用在它下面新建一个
-/// 唯一目录，**绝不删除**已存在的备份（同一秒内两次操作必须留下两份）。
+/// `backup_root` 是**kind 根**：每次调用在它下面新建唯一目录，且**绝不删除**已有备份。
 pub(super) fn migrate_sessions_in(
     path: &Path,
     backup_root: &Path,
@@ -482,9 +479,11 @@ pub(super) fn migrate_sessions_in(
             "oldId": id,
             "newId": id,
             "messages": 0,
-            // `db` = 新库的**迁移**（源账号不再显示）；缺省 = 旧目录树的真复制。
-            "store": STORE_DB,
         }));
+    }
+    // 报告条目带 `store = db`：前端按**条目**区分「迁移」与「旧目录树的真复制」。
+    for item in copied.iter_mut().chain(errors.iter_mut()) {
+        item["store"] = json!(STORE_DB);
     }
     tx.commit()
         .map_err(|error| format!("提交会话库事务失败：{error}"))?;
