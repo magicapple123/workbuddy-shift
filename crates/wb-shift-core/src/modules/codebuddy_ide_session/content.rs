@@ -20,6 +20,7 @@ use crate::modules::session_backup;
 use crate::modules::session_link::{self, ContentSnapshot, ContentState};
 use crate::modules::vscode_session::is_safe_uid;
 
+use super::backup;
 use super::conversations::{self, is_safe_conversation_id};
 
 /// 来源会话是否仍在库中（且未被删除 / 归档）。
@@ -82,27 +83,9 @@ pub(crate) struct CopiedConversation {
 /// 新 id 沿用来源 id 的形态（32 位 hex ↔ 32 位 hex、UUID ↔ UUID）：`sessionId` 在正文里以
 /// 整串出现，替换无歧义，而两种形态在库里并存（13 条 32 位 + 31 条 UUID，实测），
 /// 统一成一种反而会让「同形」这个前提在部分会话上不成立。
-pub(crate) fn copy_conversation(
-    source_id: &str,
-    target_uid: &str,
-    new_id: &str,
-    normalize_reason: &str,
-) -> Result<CopiedConversation, String> {
-    let db_path = conversations::db_path()
-        .ok_or_else(|| "未找到 CodeBuddy 会话库（~/.codebuddy/codebuddy.db）".to_string())?;
-    let projects = conversations::projects_root()
-        .ok_or_else(|| "未找到 CodeBuddy 会话正文目录（~/.codebuddy/projects）".to_string())?;
-    copy_conversation_in(
-        &db_path,
-        &projects,
-        source_id,
-        target_uid,
-        new_id,
-        normalize_reason,
-    )
-}
-
-/// [`copy_conversation`] 的可测实现：显式传入会话库与正文根（用例用临时目录）。
+///
+/// 只有一个入口（[`super::copy::copy_db_sessions_in`]）：会话库与正文根都由它解析后传入，
+/// 用例因此可以完全走临时目录，不必读写真实 `~/.codebuddy`。
 pub(crate) fn copy_conversation_in(
     db_path: &Path,
     projects: &Path,
@@ -322,10 +305,39 @@ pub(crate) fn append_body_in(
 }
 
 /// 用给定文本整体替换目标正文（显式覆盖模式），返回写入的记录数。
-pub(crate) fn replace_body(target_id: &str, text: &str) -> Result<usize, String> {
-    let Some(path) = body_path_of(target_id) else {
+///
+/// 覆盖是**破坏性写入**（目标侧内容整体消失），因此顺序固定为「先备份目标现有正文，
+/// 再动任何东西」——与旧目录树通道的覆盖（`vscode_session_sync::exec::overwrite`）同一份
+/// 语义。备份不可写 / 复制失败即返回 `Err`，目标文件一个字节都不改；备份目录随错误信息
+/// 回传，用户能直接去翻。目标本来没有正文（首次写入）时不需要备份，走原逻辑。
+pub(crate) fn replace_body(
+    paths: &crate::modules::session::SessionPaths,
+    target_id: &str,
+    text: &str,
+) -> Result<usize, String> {
+    let projects = conversations::projects_root()
+        .ok_or_else(|| "未找到 CodeBuddy 会话正文目录（~/.codebuddy/projects）".to_string())?;
+    replace_body_in(&projects, &paths.backup_root(), target_id, text)
+}
+
+/// [`replace_body`] 的可测实现：显式传入正文根与备份根。
+pub(crate) fn replace_body_in(
+    projects: &Path,
+    backup_root: &Path,
+    target_id: &str,
+    text: &str,
+) -> Result<usize, String> {
+    let Some(path) = body_path_in(projects, target_id) else {
         return Err("找不到目标会话正文，已停止同步".to_string());
     };
+    if path.is_file() {
+        backup::backup_body(
+            &path,
+            &backup_root.join(backup::BODY_BACKUP_KIND),
+            target_id,
+        )
+        .map_err(|error| format!("{error}，已停止同步（目标正文未改动）"))?;
+    }
     let normalized = write_checked_body(&path, target_id, text)?;
     Ok(normalized)
 }

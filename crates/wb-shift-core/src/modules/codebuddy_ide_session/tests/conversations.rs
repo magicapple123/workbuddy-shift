@@ -122,6 +122,7 @@ fn migrate_moves_ownership_and_backs_up() {
     let root = temp_root("migrate");
     let db = root.join("codebuddy.db");
     seed_db(&db);
+    // `backup_root` 是 kind 根：每次迁移在它下面新建一个唯一目录。
     let backup_root = root.join("backups");
     let ids = vec![
         ID_A.to_string(),
@@ -136,7 +137,15 @@ fn migrate_moves_ownership_and_backs_up() {
     assert!(skipped.iter().any(|item| item["conversationId"] == ID_DST));
     let errors = report["errors"].as_array().unwrap();
     assert!(errors.iter().any(|item| item["conversationId"] == "bad id"));
-    assert!(backup_root.join("codebuddy.db").is_file(), "迁移前应留下备份");
+    // 备份落在「kind 根 / 唯一时间戳目录 / codebuddy.db」：目录名每次唯一，不再按秒撞名。
+    let backup = report["backup"].as_str().expect("报告里必须带备份路径");
+    assert!(Path::new(backup).is_file(), "迁移前应留下备份：{backup}");
+    assert!(
+        Path::new(backup).starts_with(&backup_root),
+        "备份必须落在备份根下：{backup}"
+    );
+    // 报告条目带 `store: db`：前端据此把「已迁移」与「已复制」分开说明（审计 F1）。
+    assert_eq!(report["copied"][0]["store"], "db");
 
     let conn = Connection::open(&db).unwrap();
     let owner: String = conn

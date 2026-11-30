@@ -100,13 +100,39 @@ fn copy_db_sessions(
                 .to_string(),
         );
     }
-    let backup = backup_db()?;
+    let db = conversations::db_path()
+        .ok_or_else(|| "未找到 CodeBuddy 会话库（~/.codebuddy/codebuddy.db）".to_string())?;
+    let projects = conversations::projects_root()
+        .ok_or_else(|| "未找到 CodeBuddy 会话正文目录（~/.codebuddy/projects）".to_string())?;
+    copy_db_sessions_in(
+        &db,
+        &projects,
+        &backup::db_backup_root(),
+        source_uid,
+        target_uid,
+        items,
+    )
+}
+
+/// [`copy_db_sessions`] 的可测实现：显式传入会话库、正文根与备份 kind 根。
+///
+/// 备份是**整批前置条件**：备份不成 → 直接 `Err`，一条正文都不写、库里一行都不加。
+pub(crate) fn copy_db_sessions_in(
+    db: &std::path::Path,
+    projects: &std::path::Path,
+    backup_root: &std::path::Path,
+    source_uid: &str,
+    target_uid: &str,
+    items: &[&CopyItem],
+) -> Result<Value, String> {
+    let backup = backup::backup_database_in(db, backup_root)
+        .map_err(|error| format!("{error}，已停止复制（未写入任何会话）"))?;
     let mut copied: Vec<Value> = Vec::new();
     let mut skipped: Vec<Value> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
     for item in items {
         let source_id = item.conversation_id.as_str();
-        match content::read_content(source_id) {
+        match content::read_content_in(projects, source_id) {
             ContentState::Ready(_) => {}
             ContentState::Missing => {
                 skipped.push(json!({ "id": source_id, "error": "来源会话正文缺失" }));
@@ -118,7 +144,14 @@ fn copy_db_sessions(
             }
         }
         let new_id = content::id_shape_of(source_id).new_id();
-        match content::copy_conversation(source_id, target_uid, &new_id, NORMALIZE_REASON_COPY) {
+        match content::copy_conversation_in(
+            db,
+            projects,
+            source_id,
+            target_uid,
+            &new_id,
+            NORMALIZE_REASON_COPY,
+        ) {
             Ok(done) => {
                 copied.push(content::copy_report_item(
                     &item.workspace_hash,
@@ -135,31 +168,8 @@ fn copy_db_sessions(
         "copied": copied,
         "skipped": skipped,
         "errors": errors,
-        "backup": backup,
+        "backup": backup.to_string_lossy(),
     }))
-}
-
-/// 写库前的一致性备份（`backups/codebuddy-ide-db/<utc>/codebuddy.db`）。
-fn backup_db() -> Result<String, String> {
-    let backup_root = backup_dir().join("codebuddy-ide-db").join(utc_iso());
-    std::fs::create_dir_all(&backup_root)
-        .map_err(|error| format!("创建会话库备份目录失败：{error}"))?;
-    let backup = backup_root.join("codebuddy.db");
-    if backup.exists() {
-        let _ = std::fs::remove_file(&backup);
-    }
-    let path = conversations::db_path()
-        .ok_or_else(|| "未找到 CodeBuddy 会话库（~/.codebuddy/codebuddy.db）".to_string())?;
-    let conn = rusqlite::Connection::open(&path)
-        .map_err(|error| format!("打开 CodeBuddy 会话库失败：{error}"))?;
-    conn.execute(
-        "VACUUM INTO ?1",
-        rusqlite::params![backup.to_string_lossy()],
-    )
-    .map_err(|error| {
-        format!("备份 CodeBuddy 会话库失败：{error}（请退出 CodeBuddy CLI 后重试）")
-    })?;
-    Ok(backup.to_string_lossy().to_string())
 }
 
 /// 复制时对「末条停在 incomplete」的归一留痕原因（与 WorkBuddy 侧同一词表）。

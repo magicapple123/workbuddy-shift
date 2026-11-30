@@ -21,8 +21,10 @@ use std::time::Duration;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 
-use crate::modules::config::{backup_dir, home_dir, utc_iso};
+use crate::modules::config::home_dir;
 use crate::modules::vscode_session::is_safe_uid;
+
+use super::backup;
 
 /// CLI 与新版 IDE 共用的用户目录（`~/.codebuddy`）。
 const CLI_HOME_DIR: &str = ".codebuddy";
@@ -381,9 +383,11 @@ pub(super) fn conversation_account_uids_in(
 }
 
 /// 把勾选会话在会话库里的账号归属从 `source_uid` 改到 `target_uid`。
-/// 写前先 `VACUUM INTO` 出一份一致性备份（WAL 中的未落盘内容也会包含在内）；随后在单个
-/// 事务里改 `conversations.user_id` 与 `conversation_runtime_sources.user_id`。
-/// 正文 JSONL 是各账号共用的，不搬文件、不改 id，所以「沿用会话 id」的既有语义保持不变。
+///
+/// 这是**迁移**（改归属），不是复制：正文是所有账号共用的一份 JSONL，不搬文件、不改 id，
+/// 源账号随后立刻看不到这些会话——前端文案必须这么说（审计 F1）。写前先 `VACUUM INTO` 出
+/// 一份一致性备份（含 WAL），随后在单个事务里改 `conversations.user_id` 与
+/// `conversation_runtime_sources.user_id`。
 pub(super) fn migrate_sessions(
     source_uid: &str,
     target_uid: &str,
@@ -391,10 +395,14 @@ pub(super) fn migrate_sessions(
 ) -> Result<Value, String> {
     let path = db_path()
         .ok_or_else(|| "未找到 CodeBuddy 会话库（~/.codebuddy/codebuddy.db）".to_string())?;
-    let backup_root = backup_dir().join("codebuddy-ide-db").join(utc_iso());
+    let backup_root = backup::db_backup_root();
     migrate_sessions_in(&path, &backup_root, source_uid, target_uid, ids)
 }
 
+/// 迁移内核（库路径与备份 kind 根已解析），供单测注入临时目录。
+///
+/// `backup_root` 是**kind 根**（`…/backups/codebuddy-ide-db`）：每次调用在它下面新建一个
+/// 唯一目录，**绝不删除**已存在的备份（同一秒内两次操作必须留下两份）。
 pub(super) fn migrate_sessions_in(
     path: &Path,
     backup_root: &Path,
@@ -413,17 +421,9 @@ pub(super) fn migrate_sessions_in(
         return Err("当前 CodeBuddy CLI 版本没有会话库表，无法迁移会话".to_string());
     }
 
-    std::fs::create_dir_all(backup_root)
-        .map_err(|error| format!("创建会话库备份目录失败：{error}"))?;
-    let backup = backup_root.join("codebuddy.db");
-    if backup.exists() {
-        let _ = std::fs::remove_file(&backup);
-    }
-    // VACUUM INTO 会连同 WAL 里的内容生成一份一致快照，比直接复制文件可靠。
-    conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])
-        .map_err(|error| {
-            format!("备份 CodeBuddy 会话库失败：{error}（请退出 CodeBuddy CLI 后重试）")
-        })?;
+    // VACUUM INTO 连 WAL 里的内容一起生成一致快照；备份失败即中止，库里一行都不改。
+    let backup = backup::backup_database_in(path, backup_root)
+        .map_err(|error| format!("{error}，已停止迁移（会话归属未改动）"))?;
 
     let mut copied: Vec<Value> = Vec::new();
     let mut skipped: Vec<Value> = Vec::new();
@@ -482,6 +482,8 @@ pub(super) fn migrate_sessions_in(
             "oldId": id,
             "newId": id,
             "messages": 0,
+            // `db` = 新库的**迁移**（源账号不再显示）；缺省 = 旧目录树的真复制。
+            "store": STORE_DB,
         }));
     }
     tx.commit()

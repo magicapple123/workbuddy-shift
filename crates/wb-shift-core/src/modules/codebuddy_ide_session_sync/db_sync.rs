@@ -29,7 +29,7 @@ pub(crate) fn sync_selected_db(
     let mut errors = Vec::new();
     for selection in selections {
         match plan_one(paths, &store, source_uid, &target_uid, selection) {
-            Ok(plan) => match execute(&plan) {
+            Ok(plan) => match execute(paths, &plan) {
                 Ok(item) => synced.push(item),
                 Err(error) => errors.push(json!({ "groupId": selection.group_id, "error": error })),
             },
@@ -220,12 +220,16 @@ fn lines_of(text: &str) -> Vec<&str> {
 }
 
 /// 执行写入：快进走追加，覆盖走整体替换；两者都在写后自检。
-fn execute(plan: &WritePlan) -> Result<Value, String> {
+///
+/// 覆盖是破坏性写入：`replace_body` 会先把**目标现有正文**备份到
+/// `paths.backup_root()/codebuddy-ide-body/<唯一时间戳>/<目标 id>.jsonl`。备份失败即
+/// 中止且目标一个字节不改——这条错误会原样进 `errors[]`，用户能看到备份为什么没做成。
+fn execute(paths: &SessionPaths, plan: &WritePlan) -> Result<Value, String> {
     let target_id = &plan.target_member.session_id;
     let written = match plan.mode {
         SyncMode::FastForward => codebuddy_ide_session::append_body(target_id, &plan.appended)?,
         SyncMode::Overwrite | SyncMode::UnifyOverwrite => {
-            codebuddy_ide_session::replace_body(target_id, &plan.incoming_text)?
+            codebuddy_ide_session::replace_body(paths, target_id, &plan.incoming_text)?
         }
         SyncMode::StatusOnly => return Err("当前客户端不支持仅同步归档，已拒绝".to_string()),
     };

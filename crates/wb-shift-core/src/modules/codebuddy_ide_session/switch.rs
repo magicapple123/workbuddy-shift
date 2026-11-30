@@ -231,6 +231,10 @@ pub(super) fn switch_ide_with_copy(
         .as_ref()
         .map(|report| count_items(report, "copied"))
         .unwrap_or(0);
+    // 「迁移」（新库改归属，源账号不再显示）与「复制」（旧目录树真复制）必须分开说：
+    // 两者对源账号的影响正好相反，用同一个词会让用户以为源账号还留着（审计 F1）。
+    let migrated = copy_report.as_ref().map(count_migrated).unwrap_or(0);
+    let copied_only = copied.saturating_sub(migrated);
     let synced = sync_report
         .as_ref()
         .map(|report| count_items(report, "synced"))
@@ -248,8 +252,13 @@ pub(super) fn switch_ide_with_copy(
         }
         Err(error) => {
             let mut done: Vec<String> = Vec::new();
-            if copied > 0 {
-                done.push(format!("已成功复制 {copied} 个会话到目标账号"));
+            if copied_only > 0 {
+                done.push(format!("已成功复制 {copied_only} 个会话到目标账号"));
+            }
+            if migrated > 0 {
+                done.push(format!(
+                    "已成功迁移 {migrated} 个会话到目标账号（源账号不再显示这些会话）"
+                ));
             }
             if synced > 0 {
                 done.push(format!("已成功同步 {synced} 个会话"));
@@ -276,6 +285,25 @@ pub(super) fn switch_ide_with_copy(
 }
 
 pub(super) use crate::modules::config::count_items;
+
+/// 复制报告里「迁移」条目的数量（`copied[]` 中 `store == "db"` 的那些）。
+///
+/// 新库通道不做真复制：它改的是 `conversations.user_id`，源账号随即看不到这些会话。
+/// 失败回执与前端提示都要按这个数分开说，否则「已成功复制」会误导用户。
+fn count_migrated(report: &Value) -> usize {
+    report
+        .get("copied")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| {
+                    item.get("store").and_then(Value::as_str) == Some(conversations::STORE_DB)
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
 
 /// 把新版会话库的迁移报告并入旧库复制报告。
 ///
