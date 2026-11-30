@@ -11,17 +11,17 @@ import type {
 import { expiryClass } from "@/components/account-card/formatters";
 import { sortResourcesByExpiry } from "./detail-filters";
 
-/** `MM/DD`（完整时刻放 `title`）：紧凑表格里年份没有信息量，月份日期足够排序判断。 */
-function shortMonthDay(value: number | null | undefined): string | null {
+/** `MM/DD HH:mm:ss`：获取与到期都要到秒，便于对齐「同一秒发放的包」和精确判断临期。 */
+function shortMoment(value: number | null | undefined): string | null {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())}`;
+  return `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
-/** 到期日的 `MM/DD`；没有或无法解析的到期时间即长期。 */
-function shortExpiry(expireAt: number | null): string {
-  return shortMonthDay(expireAt) ?? "长期";
+/** 到期时刻；没有或无法解析的到期时间即长期。 */
+function expiryMoment(expireAt: number | null): string {
+  return shortMoment(expireAt) ?? "长期";
 }
 
 /** 未使用（剩余 === 总量）时的中性色：灰 = 还没动过，不是「已用完」。 */
@@ -41,11 +41,14 @@ function barTone(resource: CreditResource, tones: CreditBarTones): string {
 /**
  * 列宽固定：名称自适应，其余五列定宽（资源包 / 获取 / 到期 / 已用 / 剩余 / 占比）。
  *
+ * 「获取」「到期」两列放 `MM/DD HH:mm:ss`（14 字符），需 112px 才不换行挤在一起；
+ * 窗口窄时靠名称列收缩让位（`minmax(0,1fr)`）。
+ *
  * `grid` 与 `grid-cols-*` 必须写在同一个常量里：Tailwind 的 `grid-cols-*` 只输出
  * `grid-template-columns`，不负责 `display:grid`。少了 `grid`，六个 `span` 会按行内流
  * 排布，进度条被拉成整行宽（0.5.0 的用户可见错乱）。
  */
-const GRID_COLUMNS = "grid grid-cols-[minmax(0,1fr)_52px_52px_64px_104px_64px]";
+const GRID_COLUMNS = "grid grid-cols-[minmax(0,1fr)_112px_112px_64px_104px_64px]";
 
 export function ResourceBreakdown({
   credit,
@@ -115,8 +118,8 @@ export function ResourceBreakdown({
         )}
       >
         <span>资源包</span>
-        <span className="text-right">获取</span>
-        <span className="text-right">到期</span>
+        <span className="ml-auto">获取</span>
+        <span className="ml-auto">到期</span>
         <span className="text-right">已用</span>
         <span className="text-right">剩余 / 总量</span>
         <span className="text-right">占比</span>
@@ -137,17 +140,20 @@ export function ResourceBreakdown({
               <span className="min-w-0 truncate font-medium" title={name}>
                 {name}
               </span>
-              <span className="text-right tabular-nums" title={formatFullDateTime(resource.startAt)}>
-                {shortMonthDay(resource.startAt) ?? "未知"}
+              <span
+                className="ml-auto whitespace-nowrap tabular-nums"
+                title={formatFullDateTime(resource.startAt)}
+              >
+                {shortMoment(resource.startAt) ?? "未知"}
               </span>
               <span
                 className={cn(
-                  "text-right tabular-nums",
+                  "ml-auto whitespace-nowrap tabular-nums",
                   expiryClass(resource.expired, resource.expiringSoon),
                 )}
                 title={resource.expired ? "已到期" : formatFullDateTime(resource.expireAt)}
               >
-                {shortExpiry(resource.expireAt)}
+                {expiryMoment(resource.expireAt)}
               </span>
               <span className="text-right tabular-nums text-muted-foreground">
                 {unused ? "—" : formatAmount(resource.used)}
