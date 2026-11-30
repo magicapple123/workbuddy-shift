@@ -58,6 +58,21 @@ function barTone(resource: CreditResource, tones: CreditBarTones, now: number): 
  * 表头与数据行天然对齐，行高也不会被 `MM/DD HH:mm:ss` 换行撑破。
  */
 
+/**
+ * `<table>` 的最小宽度：放不进卡片时横向滚动，而不是让 `colgroup` 的定宽列被压缩或裁掉。
+ *
+ * `colgroup` 给账号/获取/到期/已用/剩余/占比 定了 px（110+112+112+56+104+64 = 558），
+ * 名称列吃剩余宽度，但它自己的左右 padding 与表头「资源包」仍是硬下限：单账号合计
+ * 约 480px、跨账号约 590px。外层 `Card` 是 `overflow-hidden`（`account-details.tsx`），
+ * `<table>` 一旦比卡片宽，右侧「剩余 / 总量」「占比」会被直接裁掉（375px 宽下实证）。
+ *
+ * 取 620 / 720 是留余量（金额可能到千万级）：宁可早一点出现滚动条，也不要把半列内容
+ * 裁掉——时分秒精度是本次改动的目的（同一天多个包要能按时分秒区分），不能为了塞进
+ * 375px 退回到只显示 `MM/DD`。
+ */
+const MIN_TABLE_WIDTH = "min-w-[620px]";
+const MIN_TABLE_WIDTH_WITH_ACCOUNT = "min-w-[720px]";
+
 /** 一行待展示的资源包：`accountName` 只在跨账号混排时出现。 */
 interface ResourceRow {
   resource: CreditResource;
@@ -167,119 +182,129 @@ export function ResourceTable({
       {/* 真表格：列宽由同一个表格统一计算，表头与数据行天然对齐。
           不能用「每行一个独立 grid」——`auto` 列在每行里各算各的，表头与数据行的
           列位置会错开（2026-11-30 实证截图：账号/获取/到期整列歪掉）。 */}
-      <table className="w-full table-auto border-collapse text-xs">
-        <colgroup>
-          {/* 名称列吃掉剩余宽度；其余列由内容宽度决定。 */}
-          <col />
-          {showAccount && <col className="w-[110px]" />}
-          <col className="w-[112px]" />
-          <col className="w-[112px]" />
-          <col className="w-[56px]" />
-          <col className="w-[104px]" />
-          <col className="w-[64px]" />
-        </colgroup>
-        <thead>
-          <tr className="border-b border-border/40 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            <th scope="col" className="px-4 py-1 text-left font-medium sm:px-5">
-              资源包
-            </th>
-            {showAccount && (
-              <th scope="col" className="px-0 py-1 text-left font-medium">
-                账号
+      {/* 窄屏：定宽列 + `whitespace-nowrap` 的时间列放不进卡片时横向滚动，
+          不让 `overflow-hidden` 的卡片把右侧列裁掉（对齐 official-usage.tsx 的请求明细表）。
+          上面那行「共 N 个资源包 · 合计剩余」在滚动区外，横滚时保持不动。 */}
+      <div className="min-w-0 overflow-x-auto">
+        <table
+          className={cn(
+            "w-full table-auto border-collapse text-xs",
+            showAccount ? MIN_TABLE_WIDTH_WITH_ACCOUNT : MIN_TABLE_WIDTH,
+          )}
+        >
+          <colgroup>
+            {/* 名称列吃掉剩余宽度；其余列由内容宽度决定。 */}
+            <col />
+            {showAccount && <col className="w-[110px]" />}
+            <col className="w-[112px]" />
+            <col className="w-[112px]" />
+            <col className="w-[56px]" />
+            <col className="w-[104px]" />
+            <col className="w-[64px]" />
+          </colgroup>
+          <thead>
+            <tr className="border-b border-border/40 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+              <th scope="col" className="px-4 py-1 text-left font-medium sm:px-5">
+                资源包
               </th>
-            )}
-            <th scope="col" className="px-0 py-1 text-right font-medium">
-              获取
-            </th>
-            <th scope="col" className="px-0 py-1 text-right font-medium">
-              到期
-            </th>
-            <th scope="col" className="px-0 py-1 text-right font-medium">
-              已用
-            </th>
-            <th scope="col" className="px-0 py-1 text-right font-medium">
-              剩余 / 总量
-            </th>
-            <th scope="col" className="px-0 py-1 text-right font-medium sm:pr-5">
-              占比
-            </th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-border/60">
-          {rows.map(({ resource, accountName: rowAccount }, index) => {
-            const ratio =
-              resource.total > 0
-                ? Math.min(100, Math.max(0, (resource.remaining / resource.total) * 100))
-                : 0;
-            const unused = resource.used <= 0;
-            const urgent = isUrgentExpiry(resource, now);
-            const name = creditResourceName(resource, "未命名资源包");
-            return (
-              <tr
-                key={`${rowAccount ?? ""}-${resource.packageCode || resource.packageName || "resource"}-${index}`}
-                className="h-[34px]"
-              >
-                <td className="max-w-0 truncate px-4 font-medium sm:px-5" title={name}>
-                  {name}
-                </td>
-                {showAccount && (
-                  <td className="max-w-0 truncate px-0 text-muted-foreground" title={rowAccount || "未命名账号"}>
-                    {rowAccount || "—"}
+              {showAccount && (
+                <th scope="col" className="px-0 py-1 text-left font-medium">
+                  账号
+                </th>
+              )}
+              <th scope="col" className="px-0 py-1 text-right font-medium">
+                获取
+              </th>
+              <th scope="col" className="px-0 py-1 text-right font-medium">
+                到期
+              </th>
+              <th scope="col" className="px-0 py-1 text-right font-medium">
+                已用
+              </th>
+              <th scope="col" className="px-0 py-1 text-right font-medium">
+                剩余 / 总量
+              </th>
+              <th scope="col" className="px-0 py-1 text-right font-medium sm:pr-5">
+                占比
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/60">
+            {rows.map(({ resource, accountName: rowAccount }, index) => {
+              const ratio =
+                resource.total > 0
+                  ? Math.min(100, Math.max(0, (resource.remaining / resource.total) * 100))
+                  : 0;
+              const unused = resource.used <= 0;
+              const urgent = isUrgentExpiry(resource, now);
+              const name = creditResourceName(resource, "未命名资源包");
+              return (
+                <tr
+                  key={`${rowAccount ?? ""}-${resource.packageCode || resource.packageName || "resource"}-${index}`}
+                  className="h-[34px]"
+                >
+                  <td className="max-w-0 truncate px-4 font-medium sm:px-5" title={name}>
+                    {name}
                   </td>
-                )}
-                <td
-                  className="whitespace-nowrap px-0 text-right tabular-nums"
-                  title={formatFullDateTime(resource.startAt)}
-                >
-                  {shortMoment(resource.startAt) ?? "未知"}
-                </td>
-                <td
-                  className={cn(
-                    "whitespace-nowrap px-0 text-right tabular-nums",
-                    // 文字颜色与条形同一套三档：24h 内红、临期橙、其余维持次要色。
-                    urgent ? "text-danger" : expiryClass(resource.expired, resource.expiringSoon),
+                  {showAccount && (
+                    <td className="max-w-0 truncate px-0 text-muted-foreground" title={rowAccount || "未命名账号"}>
+                      {rowAccount || "—"}
+                    </td>
                   )}
-                  title={
-                    urgent
-                      ? `24 小时内到期：${formatFullDateTime(resource.expireAt)}`
-                      : formatFullDateTime(resource.expireAt)
-                  }
-                >
-                  {expiryMoment(resource.expireAt)}
-                </td>
-                <td className="px-0 text-right tabular-nums text-muted-foreground">
-                  {unused ? "—" : formatAmount(resource.used)}
-                </td>
-                <td className="px-0 text-right tabular-nums">
-                  <span
+                  <td
+                    className="whitespace-nowrap px-0 text-right tabular-nums"
+                    title={formatFullDateTime(resource.startAt)}
+                  >
+                    {shortMoment(resource.startAt) ?? "未知"}
+                  </td>
+                  <td
                     className={cn(
-                      "text-[15px] font-semibold leading-none",
-                      unused ? "text-muted-foreground" : "text-foreground",
+                      "whitespace-nowrap px-0 text-right tabular-nums",
+                      // 文字颜色与条形同一套三档：24h 内红、临期橙、其余维持次要色。
+                      urgent ? "text-danger" : expiryClass(resource.expired, resource.expiringSoon),
                     )}
+                    title={
+                      urgent
+                        ? `24 小时内到期：${formatFullDateTime(resource.expireAt)}`
+                        : formatFullDateTime(resource.expireAt)
+                    }
                   >
-                    {formatAmount(resource.remaining)}
-                  </span>
-                  <span className="ml-1 text-[11px] font-normal text-muted-foreground">
-                    / {formatAmount(resource.total)}
-                  </span>
-                </td>
-                <td className="px-0 text-right sm:pr-5">
-                  <span
-                    className="ml-auto inline-block h-1.5 w-16 overflow-hidden rounded-full bg-muted align-middle"
-                    aria-hidden="true"
-                    title={`${ratio.toFixed(0)}%`}
-                  >
+                    {expiryMoment(resource.expireAt)}
+                  </td>
+                  <td className="px-0 text-right tabular-nums text-muted-foreground">
+                    {unused ? "—" : formatAmount(resource.used)}
+                  </td>
+                  <td className="px-0 text-right tabular-nums">
                     <span
-                      className={cn("block h-full rounded-full", barTone(resource, tones, now))}
-                      style={{ width: `${ratio}%` }}
-                    />
-                  </span>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+                      className={cn(
+                        "text-[15px] font-semibold leading-none",
+                        unused ? "text-muted-foreground" : "text-foreground",
+                      )}
+                    >
+                      {formatAmount(resource.remaining)}
+                    </span>
+                    <span className="ml-1 text-[11px] font-normal text-muted-foreground">
+                      / {formatAmount(resource.total)}
+                    </span>
+                  </td>
+                  <td className="px-0 text-right sm:pr-5">
+                    <span
+                      className="ml-auto inline-block h-1.5 w-16 overflow-hidden rounded-full bg-muted align-middle"
+                      aria-hidden="true"
+                      title={`${ratio.toFixed(0)}%`}
+                    >
+                      <span
+                        className={cn("block h-full rounded-full", barTone(resource, tones, now))}
+                        style={{ width: `${ratio}%` }}
+                      />
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
