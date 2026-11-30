@@ -59,14 +59,24 @@ function barTone(resource: CreditResource, tones: CreditBarTones, now: number): 
  * `grid-template-columns`，不负责 `display:grid`。少了 `grid`，六个 `span` 会按行内流
  * 排布，进度条被拉成整行宽（0.5.0 的用户可见错乱）。
  */
-const GRID_COLUMNS = "grid grid-cols-[minmax(0,1fr)_112px_112px_64px_104px_64px]";
+/**
+ * 列宽：名称自适应（保底 96px，够放「平台奖励积分」这种 6 字名），时间列固定宽度，
+ * 其余窄列 `auto` 按内容收紧。
+ *
+ * **不能把所有列都写成固定 px**：`120+112+112+64+104+64` 固定和已 576px，加上左右
+ * padding 与列间距（6×12px）后接近 700px，窄窗口下 `minmax(0,1fr)` 被压成 0，
+ * 「资源包」标题会竖排成一列字（2026-11-30 实证截图）。
+ *
+ * 时间列仍给足：`MM/DD HH:mm:ss` 一换行就会撑破固定行高 `h-[34px]`。
+ */
+const GRID_COLUMNS = "grid grid-cols-[minmax(96px,1fr)_auto_auto_auto_auto_auto]";
 
 /**
  * 跨账号混排时多一列「账号」：选「所有账号」后各个包的来源必须一眼可见，
- * 否则混排后就分不清哪个包属于谁。列宽够放 8 个汉字，超出截断并挂在 `title` 上。
+ * 否则混排后就分不清哪个包属于谁。账号列同样保底 72px，过长时省略号 + `title`。
  */
 const GRID_COLUMNS_WITH_ACCOUNT =
-  "grid grid-cols-[minmax(0,1fr)_120px_112px_112px_64px_104px_64px]";
+  "grid grid-cols-[minmax(96px,1fr)_minmax(72px,auto)_auto_auto_auto_auto_auto]";
 
 /** 一行待展示的资源包：`accountName` 只在跨账号混排时出现。 */
 interface ResourceRow {
