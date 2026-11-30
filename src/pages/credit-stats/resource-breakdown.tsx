@@ -2,7 +2,6 @@ import { CircleAlert, Loader2 } from "lucide-react";
 import { creditResourceName } from "@/lib/credit-package-names";
 import { type CreditBarTones, useCreditBarTones } from "@/lib/credit-bar-palette";
 import { formatAmount, formatDateTime, formatFullDateTime, pad2 } from "@/lib/format";
-import { statsRangeLabel, type StatsRangeKey } from "@/lib/stats-range";
 import { cn } from "@/lib/utils";
 import type {
   CreditExpiry,
@@ -10,7 +9,7 @@ import type {
 } from "@/lib/types";
 
 import { expiryClass } from "@/components/account-card/formatters";
-import { UNKNOWN_START_AT_NOTICE, filterResourcesByRange, isKnownStartAt, sortResourcesByExpiry } from "./detail-filters";
+import { sortResourcesByExpiry } from "./detail-filters";
 
 /** `MM/DD`（完整时刻放 `title`）：紧凑表格里年份没有信息量，月份日期足够排序判断。 */
 function shortMonthDay(value: number | null | undefined): string | null {
@@ -51,12 +50,9 @@ const GRID_COLUMNS = "grid grid-cols-[minmax(0,1fr)_52px_52px_64px_104px_64px]";
 export function ResourceBreakdown({
   credit,
   loading,
-  range,
 }: {
   credit?: CreditExpiry;
   loading?: boolean;
-  /** 页面统一的统计范围：按资源包的获取时间 `startAt` 过滤。 */
-  range: StatsRangeKey;
 }) {
   // hook 必须在任何提前 return 之前取：设置页改动后本表所有条形同步换色。
   const tones = useCreditBarTones();
@@ -80,44 +76,30 @@ export function ResourceBreakdown({
     );
   }
   const allResources = credit.resources ?? [];
-  // 已用完的资源包即使还没到期也不再占用明细列表
-  const activeResources = allResources.filter((resource) => resource.remaining > 0);
   if (allResources.length === 0) {
     return <div className="px-4 py-8 text-center text-sm text-muted-foreground sm:px-5">当前没有可展示的资源包。</div>;
   }
+  // 已用完的资源包即使还没到期也不再占用明细列表（沿用既有口径）。
+  const activeResources = allResources.filter((resource) => resource.remaining > 0);
   if (activeResources.length === 0) {
     return <div className="px-4 py-8 text-center text-sm text-muted-foreground sm:px-5">当前没有可用积分，已用完的资源包不展示。</div>;
   }
-  // 日期范围按获取时间二次过滤；获取时间未知的资源包始终保留并在行内标注，
-  // 所以表头的个数与总剩余始终等于下方可见列表。
-  // 排序按到期时间升序：后端顺序没有时间语义，临期包需要优先露出。
-  const resources = sortResourcesByExpiry(filterResourcesByRange(activeResources, range));
-  const rangeFiltered = range !== "all";
-  if (resources.length === 0) {
-    return (
-      <div className="px-4 py-8 text-center text-sm text-muted-foreground sm:px-5">
-        {`「${statsRangeLabel(range)}」内没有获取的资源包，可切换为「全部」查看。`}
-      </div>
-    );
-  }
+  // **不按页面顶部的统计范围筛选**（2026-11-30 用户实证）。
+  //
+  // 那个「统计范围」是给**请求用量**用的（按请求时间切片），套到资源包上会得到与
+  // 「我想看剩余积分明细」相反的结果：近 7 天发的每日奖励积分早已用完，一筛就只剩
+  // 昨天刚发、还没动过的那几个（100/100、已用 —），既看不到消耗也看不到其他积分包。
+  // 资源包没有「时间段」语义——它的生命周期由获取日与到期日界定。
+  //
+  // 排序仍按到期时间升序：后端顺序没有时间语义，临期包需要优先露出。
+  const resources = sortResourcesByExpiry(activeResources);
   const totalRemaining = resources.reduce((sum, resource) => sum + resource.remaining, 0);
-  const unknownStartAtCount = resources.filter((resource) => !isKnownStartAt(resource.startAt)).length;
 
   return (
     <div className="min-w-0">
-      {rangeFiltered && unknownStartAtCount > 0 && (
-        <div className="flex items-start gap-2 border-b bg-warning-soft px-4 py-2 text-[11px] text-warning-foreground sm:px-5">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            {UNKNOWN_START_AT_NOTICE}
-            {`（${unknownStartAtCount} 个）`}
-          </span>
-        </div>
-      )}
-      {/* 表头即结论：按什么筛选、共几个包、还剩多少、什么时候采的 */}
+      {/* 表头即结论：共几个包、还剩多少、什么时候采的 */}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border/60 px-4 py-2 text-[11px] leading-5 text-muted-foreground sm:px-5">
         <span className="min-w-0">
-          {rangeFiltered && `按获取时间「${statsRangeLabel(range)}」筛选 · `}
           共 {resources.length} 个资源包 · 合计剩余{" "}
           <span className="font-medium tabular-nums text-foreground">{formatAmount(totalRemaining)}</span>
         </span>
@@ -133,7 +115,7 @@ export function ResourceBreakdown({
         )}
       >
         <span>资源包</span>
-        <span className={cn("text-right", rangeFiltered && "text-foreground")}>获取</span>
+        <span className="text-right">获取</span>
         <span className="text-right">到期</span>
         <span className="text-right">已用</span>
         <span className="text-right">剩余 / 总量</span>
@@ -147,7 +129,6 @@ export function ResourceBreakdown({
               : 0;
           const unused = resource.used <= 0;
           const name = creditResourceName(resource, "未命名资源包");
-          const knownStartAt = isKnownStartAt(resource.startAt);
           return (
             <div
               key={`${resource.packageCode || resource.packageName || "resource"}-${index}`}
@@ -156,11 +137,8 @@ export function ResourceBreakdown({
               <span className="min-w-0 truncate font-medium" title={name}>
                 {name}
               </span>
-              <span
-                className={cn("text-right tabular-nums", !knownStartAt && "text-warning-foreground")}
-                title={knownStartAt ? formatFullDateTime(resource.startAt) : "获取时间未知，不参与日期范围筛选"}
-              >
-                {knownStartAt ? shortMonthDay(resource.startAt) : "未知"}
+              <span className="text-right tabular-nums" title={formatFullDateTime(resource.startAt)}>
+                {shortMonthDay(resource.startAt) ?? "未知"}
               </span>
               <span
                 className={cn(
