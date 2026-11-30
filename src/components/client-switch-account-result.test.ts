@@ -160,4 +160,48 @@ describe("reportClientSwitchResult", () => {
       description: expect.stringContaining("没有收到同步结果"),
     });
   });
+
+  it("新库会话是迁移：回执写「已迁移 N 个」并说明源账号不再显示", () => {
+    // 新版 CodeBuddy 会话库改的是归属：源账号立刻看不到这些会话，不能说「已复制」。
+    reportClientSwitchResult({
+      client: "codebuddy-ide",
+      nickname: "账号乙",
+      result: {
+        sessionCopy: {
+          sourceUid: "src",
+          targetUid: "target",
+          copied: [
+            { workspaceHash: "", oldId: "a", newId: "a", messages: 0, store: "db" },
+            { workspaceHash: "", oldId: "b", newId: "b", messages: 0, store: "db" },
+            // 旧格式会话仍是真复制：两类条目混在一次切换里。
+            { workspaceHash: "w", oldId: "c", newId: "c2", messages: 1 },
+          ],
+        },
+      },
+      syncGroups: [],
+      requestedSync: false,
+    });
+    const [title, options] = toastMock.success.mock.calls[0] as [string, { description: string }];
+    expect(title).toBe("已切换至「账号乙」");
+    expect(options.description).toContain("已迁移 2 个会话到「账号乙」，源账号不再显示这些会话");
+    expect(options.description).toContain("已复制 1 个会话");
+  });
+
+  it("迁移失败时回执按迁移口径说明，不写成「未复制」", () => {
+    reportClientSwitchResult({
+      client: "codebuddy-ide",
+      nickname: "账号乙",
+      result: {
+        sessionCopy: {
+          sourceUid: "src",
+          targetUid: "target",
+          copied: [],
+          errors: [{ workspaceHash: "", conversationId: "c1", error: "写入失败" }],
+        },
+      },
+      syncGroups: [],
+      requestedSync: false,
+    });
+    expect(toastMock.warning.mock.calls[0][0]).toBe("已切换至「账号乙」，但部分会话未迁移");
+  });
 });

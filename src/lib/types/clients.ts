@@ -301,7 +301,18 @@ export interface VscodeSessionRef {
 export interface VscodeSessionCopyResult {
   sourceUid: string | null;
   targetUid: string;
-  copied: { workspaceHash: string; oldId: string; newId: string; messages: number }[];
+  /**
+   * 已处理的会话。`store: "db"` 表示**迁移**（新版 CodeBuddy 会话库改归属，源账号不再显示
+   * 这些会话）；缺省表示旧目录树的**真复制**（新副本，源会话保留）。前端据此把「已复制」与
+   * 「已迁移」分开说明，不能一律显示成「已复制」（审计 F1）。
+   */
+  copied: {
+    workspaceHash: string;
+    oldId: string;
+    newId: string;
+    messages: number;
+    store?: "legacy" | "db";
+  }[];
   errors?: { workspaceHash: string; conversationId: string; error: string }[];
   /** 索引备份根目录（便于用户找回）。 */
   backup?: string;

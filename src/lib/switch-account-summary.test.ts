@@ -40,6 +40,20 @@ describe("switchAccountSummary", () => {
     });
   });
 
+  it("copyVerb 换成「迁移」：主摘要与未选择说明一起改，其余分支不变", () => {
+    // CodeBuddy IDE 的会话是迁移（改归属）：说成「复制」会让用户以为源账号还留着。
+    expect(
+      switchAccountSummary({ copyCount: 2, syncCount: 0, overwriteCount: 0, copyVerb: "迁移" }),
+    ).toEqual({ main: "将迁移 2 个会话", sub: "未选择同步会话" });
+    expect(
+      switchAccountSummary({ copyCount: 0, syncCount: 0, overwriteCount: 0, copyVerb: "迁移" }),
+    ).toEqual({ main: "本次仅切换账号", sub: "未选择迁移或同步会话" });
+    // 同步分支与覆盖分支不带动作词，不受影响。
+    expect(
+      switchAccountSummary({ copyCount: 0, syncCount: 3, overwriteCount: 0, copyVerb: "迁移" }).main,
+    ).toBe("将同步 3 个关联会话");
+  });
+
   it("idleHint 只替换「未选择复制或同步会话」一句，不影响其它分支", () => {
     const hint = "未选择复制或同步会话，确认后将重启 IDE";
     expect(switchAccountSummary({ copyCount: 0, syncCount: 0, overwriteCount: 0, idleHint: hint })).toEqual({

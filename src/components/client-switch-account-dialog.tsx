@@ -225,15 +225,24 @@ export function ClientSwitchAccountDialog({
   const running = status?.running === true;
   // CodeBuddy IDE 国际版不再有独立确认框，不勾选时由底部摘要承担「将重启 IDE」的说明；
   // 国内版与 VS Code 文案保持通用句。
+  // CodeBuddy IDE 的会话动作是**迁移**：升级后的会话写在新版会话库里，改的是
+  // `conversations.user_id`（归属），源账号立刻看不到它们——文案不能说「复制」（审计 F1）。
+  // VS Code 插件侧是真复制（新 id + 源会话保留），说法保持不变。
+  const copyVerb = isVscode ? "复制" : "迁移";
+  /** 该客户端的会话动作名词（tab 标题 / 空态说明用）。 */
+  const copyTitle = isVscode ? "复制会话" : "迁移会话到目标账号";
+  /** 会话 tab 里开关的标题（比 tab 标题更完整的一句话）。 */
+  const copyPanelTitle = isVscode ? "复制会话到目标账号" : "迁移会话到目标账号";
   const { main: summaryMain, sub: summarySub } = switchAccountSummary({
     copyCount,
     syncCount,
     overwriteCount,
+    copyVerb,
     idleHint:
       client === "codebuddy-ide" && intl
         ? running
-          ? "未选择复制或同步会话，确认后将关闭并重启 IDE"
-          : "未选择复制或同步会话，确认后将打开 IDE"
+          ? `未选择${copyVerb}或同步会话，确认后将关闭并重启 IDE`
+          : `未选择${copyVerb}或同步会话，确认后将打开 IDE`
         : undefined,
   });
   /** 客户端未登录（`loggedIn === false`）：按新会话 / 新登录写入，仅影响提示文案。 */
@@ -250,10 +259,11 @@ export function ClientSwitchAccountDialog({
     if (!linksAvailable && tab === "links") setTab("copy");
   }, [linksAvailable, tab]);
 
-  // 「复制会话」tab 内容：勾选即意图，提交结果由底部摘要兜底确认。
+  // 「复制会话 / 迁移会话」tab 内容：勾选即意图，提交结果由底部摘要兜底确认。
   const copyTabContent = (
     <SessionCopyTab
       loading={loadingSessions}
+      title={copyPanelTitle}
       hint={emptyHint}
       hasCopyable={hasCopyable}
       enabled={copyEnabled}
@@ -333,8 +343,8 @@ export function ClientSwitchAccountDialog({
           </div>
           <DialogDescription>
             {isVscode
-              ? "将把所选账号写入 VS Code CodeBuddy 插件；可选把当前账号的会话复制过去，并把关联会话的新内容同步过去。"
-              : "将把所选账号写入 CodeBuddy IDE；可选把当前账号的会话复制过去，并把关联会话的新内容同步过去。"}
+              ? "将把所选账号写入 VS Code CodeBuddy 插件；可选把当前账号的会话复制过去（源账号保留），并把关联会话的新内容同步过去。"
+              : "将把所选账号写入 CodeBuddy IDE；升级后的会话会被迁移到目标账号——源账号将不再显示这些会话，旧格式会话则以副本形式复制（源账号保留）；关联会话的新内容也可同步过去。"}
           </DialogDescription>
         </DialogHeader>
 
@@ -359,7 +369,7 @@ export function ClientSwitchAccountDialog({
                   {tabCount(linksMeta?.groupCount ?? 0)}
                 </TabsTrigger>
                 <TabsTrigger value="copy" className={TAB_TRIGGER_CLASS}>
-                  复制会话
+                  {copyTitle}
                   {tabCount(copyCount)}
                 </TabsTrigger>
               </TabsList>
