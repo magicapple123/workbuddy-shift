@@ -61,12 +61,28 @@ function barTone(resource: CreditResource, tones: CreditBarTones, now: number): 
  */
 const GRID_COLUMNS = "grid grid-cols-[minmax(0,1fr)_112px_112px_64px_104px_64px]";
 
+/**
+ * 跨账号混排时多一列「账号」：选「所有账号」后各个包的来源必须一眼可见，
+ * 否则混排后就分不清哪个包属于谁。列宽够放 8 个汉字，超出截断并挂在 `title` 上。
+ */
+const GRID_COLUMNS_WITH_ACCOUNT =
+  "grid grid-cols-[minmax(0,1fr)_120px_112px_112px_64px_104px_64px]";
+
+/** 一行待展示的资源包：`accountName` 只在跨账号混排时出现。 */
+interface ResourceRow {
+  resource: CreditResource;
+  accountName?: string;
+}
+
 export function ResourceBreakdown({
   credit,
   loading,
+  accountName,
 }: {
   credit?: CreditExpiry;
   loading?: boolean;
+  /** 跨账号混排时该包所属账号名；单一账号下传空，表格不出现「账号」列。 */
+  accountName?: string;
 }) {
   // hook 必须在任何提前 return 之前取：设置页改动后本表所有条形同步换色。
   const tones = useCreditBarTones();
@@ -106,8 +122,44 @@ export function ResourceBreakdown({
   // 资源包没有「时间段」语义——它的生命周期由获取日与到期日界定。
   //
   // 排序仍按到期时间升序：后端顺序没有时间语义，临期包需要优先露出。
-  const resources = sortResourcesByExpiry(activeResources);
-  const totalRemaining = resources.reduce((sum, resource) => sum + resource.remaining, 0);
+  const rows: ResourceRow[] = sortResourcesByExpiry(activeResources).map((resource) => ({
+    resource,
+    accountName,
+  }));
+  return (
+    <ResourceTable
+      rows={rows}
+      tones={tones}
+      updatedAt={credit.updatedAt}
+      showAccount={Boolean(accountName)}
+    />
+  );
+}
+
+/**
+ * 资源包表格：单一账号与跨账号混排**共用同一套渲染**。
+ *
+ * 跨账号时多一列「账号」（`showAccount`），其余列与单账号完全一致——混排的价值就是
+ * 让所有包按到期时间排成一条时间线，所以不能按账号分段（那样每段各自排序，
+ * 「最快到期的包」就被埋在某一段里了）。
+ */
+export function ResourceTable({
+  rows,
+  tones,
+  updatedAt,
+  showAccount,
+}: {
+  rows: ResourceRow[];
+  tones: CreditBarTones;
+  /** 最新采集时间；跨账号混排时取各账号的最大值，由调用方算好传入。 */
+  updatedAt?: number;
+  showAccount: boolean;
+}) {
+  if (rows.length === 0) {
+    return <div className="px-4 py-8 text-center text-sm text-muted-foreground sm:px-5">当前没有可展示的资源包。</div>;
+  }
+  const columns = showAccount ? GRID_COLUMNS_WITH_ACCOUNT : GRID_COLUMNS;
+  const totalRemaining = rows.reduce((sum, row) => sum + row.resource.remaining, 0);
   // 「24 小时内到期」是相对当下判定的；渲染时取一次，避免每行各取一次时钟。
   const now = Date.now();
 
@@ -116,21 +168,22 @@ export function ResourceBreakdown({
       {/* 表头即结论：共几个包、还剩多少、什么时候采的 */}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border/60 px-4 py-2 text-[11px] leading-5 text-muted-foreground sm:px-5">
         <span className="min-w-0">
-          共 {resources.length} 个资源包 · 合计剩余{" "}
+          共 {rows.length} 个资源包 · 合计剩余{" "}
           <span className="font-medium tabular-nums text-foreground">{formatAmount(totalRemaining)}</span>
         </span>
         <span className="min-w-0 tabular-nums">
-          {credit.updatedAt ? `最近采集 ${formatDateTime(credit.updatedAt)}` : "最近采集 —"}
+          {updatedAt ? `最近采集 ${formatDateTime(updatedAt)}` : "最近采集 —"}
         </span>
       </div>
       {/* 行高 34px 换一屏能看 18 行以上 */}
       <div
         className={cn(
-          GRID_COLUMNS,
+          columns,
           "items-center gap-3 border-b border-border/40 px-4 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground sm:px-5",
         )}
       >
         <span>资源包</span>
+        {showAccount && <span>账号</span>}
         <span className="ml-auto">获取</span>
         <span className="ml-auto">到期</span>
         <span className="text-right">已用</span>
@@ -138,7 +191,7 @@ export function ResourceBreakdown({
         <span className="text-right">占比</span>
       </div>
       <div className="divide-y divide-border/60">
-        {resources.map((resource, index) => {
+        {rows.map(({ resource, accountName: rowAccount }, index) => {
           const ratio =
             resource.total > 0
               ? Math.min(100, Math.max(0, (resource.remaining / resource.total) * 100))
@@ -148,12 +201,20 @@ export function ResourceBreakdown({
           const name = creditResourceName(resource, "未命名资源包");
           return (
             <div
-              key={`${resource.packageCode || resource.packageName || "resource"}-${index}`}
-              className={cn(GRID_COLUMNS, "h-[34px] min-w-0 items-center gap-3 px-4 text-xs sm:px-5")}
+              key={`${rowAccount ?? ""}-${resource.packageCode || resource.packageName || "resource"}-${index}`}
+              className={cn(columns, "h-[34px] min-w-0 items-center gap-3 px-4 text-xs sm:px-5")}
             >
               <span className="min-w-0 truncate font-medium" title={name}>
                 {name}
               </span>
+              {showAccount && (
+                <span
+                  className="min-w-0 truncate text-muted-foreground"
+                  title={rowAccount || "未命名账号"}
+                >
+                  {rowAccount || "—"}
+                </span>
+              )}
               <span
                 className="ml-auto whitespace-nowrap tabular-nums"
                 title={formatFullDateTime(resource.startAt)}
