@@ -24,17 +24,28 @@ function expiryMoment(expireAt: number | null): string {
   return shortMoment(expireAt) ?? "长期";
 }
 
-/** 未使用（剩余 === 总量）时的中性色：灰 = 还没动过，不是「已用完」。 */
-const UNUSED_BAR = "bg-muted-foreground/35";
+/** 24 小时内到期：即将失效，用危险红顶格提醒（已过期的包不展示，所以红色专门留给这一档）。 */
+const URGENT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** 距到期是否已进入最后 24 小时（含已到期）。到期时间缺失 = 长期包，永远不算紧急。 */
+export function isUrgentExpiry(resource: CreditResource, now: number): boolean {
+  const expireAt = resource.expireAt;
+  if (typeof expireAt !== "number" || !Number.isFinite(expireAt)) return false;
+  return expireAt - now <= URGENT_WINDOW_MS;
+}
 
 /**
- * 迷你条的配色：过期红 / 临期橙（已登记的例外）> 未使用灰 > 正常可用色。
- * 正常可用色跟随「设置 → 外观 → 积分条状态色」（默认主题蓝，可选绿橙红里的绿）。
+ * 迷你条的配色，三档，优先级从高到低：
+ *
+ * 1. **24 小时内到期 → 红**。已过期的包在列表里已经不展示（`remaining > 0` 过滤 +
+ *    到期即视作不可用），所以红色这一档专门表示「再不用就没了」。
+ * 2. **7 天内到期（临近但还有一天以上）→ 橙**，即后端的 `expiringSoon`。
+ * 3. **其余一律正常色**（跟随设置里的主题蓝 / 绿橙红）。**未使用的包也用正常色**，
+ *    不再有灰色档：灰色会被读成「已用完/不可用」，而这批包恰恰是完整可用的。
  */
-function barTone(resource: CreditResource, tones: CreditBarTones): string {
-  if (resource.expired) return tones.expired;
+function barTone(resource: CreditResource, tones: CreditBarTones, now: number): string {
+  if (isUrgentExpiry(resource, now)) return tones.expired;
   if (resource.expiringSoon) return tones.expiringSoon;
-  if (resource.used <= 0) return UNUSED_BAR;
   return tones.normal;
 }
 
@@ -97,6 +108,8 @@ export function ResourceBreakdown({
   // 排序仍按到期时间升序：后端顺序没有时间语义，临期包需要优先露出。
   const resources = sortResourcesByExpiry(activeResources);
   const totalRemaining = resources.reduce((sum, resource) => sum + resource.remaining, 0);
+  // 「24 小时内到期」是相对当下判定的；渲染时取一次，避免每行各取一次时钟。
+  const now = Date.now();
 
   return (
     <div className="min-w-0">
@@ -131,6 +144,7 @@ export function ResourceBreakdown({
               ? Math.min(100, Math.max(0, (resource.remaining / resource.total) * 100))
               : 0;
           const unused = resource.used <= 0;
+          const urgent = isUrgentExpiry(resource, now);
           const name = creditResourceName(resource, "未命名资源包");
           return (
             <div
@@ -149,9 +163,14 @@ export function ResourceBreakdown({
               <span
                 className={cn(
                   "ml-auto whitespace-nowrap tabular-nums",
-                  expiryClass(resource.expired, resource.expiringSoon),
+                  // 文字颜色与条形同一套三档：24h 内红、临期橙、其余维持次要色。
+                  urgent ? "text-danger" : expiryClass(resource.expired, resource.expiringSoon),
                 )}
-                title={resource.expired ? "已到期" : formatFullDateTime(resource.expireAt)}
+                title={
+                  urgent
+                    ? `24 小时内到期：${formatFullDateTime(resource.expireAt)}`
+                    : formatFullDateTime(resource.expireAt)
+                }
               >
                 {expiryMoment(resource.expireAt)}
               </span>
@@ -177,7 +196,7 @@ export function ResourceBreakdown({
                 title={`${ratio.toFixed(0)}%`}
               >
                 <span
-                  className={cn("block h-full rounded-full", barTone(resource, tones))}
+                  className={cn("block h-full rounded-full", barTone(resource, tones, now))}
                   style={{ width: `${ratio}%` }}
                 />
               </span>
