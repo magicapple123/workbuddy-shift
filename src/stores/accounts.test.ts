@@ -260,6 +260,57 @@ describe("loadCredits：乱序完成只留新值", () => {
       totalRemaining: 300,
     });
   });
+
+  it("被更晚发起的静默请求抢占后，加载态仍会回落", async () => {
+    const manual = createDeferred<CreditExpiry>();
+    const polling = createDeferred<CreditExpiry>();
+    mocks.getCreditExpiry
+      .mockReturnValueOnce(manual.promise)
+      .mockReturnValueOnce(polling.promise);
+
+    // 手动刷新点亮加载态；随后的静默轮询（定时 tick / 退避重试 / 窗口恢复可见）抢在它之前
+    // 认领了序号。以前「关灯」写在响应的写库分支里，被抢占的响应直接 return 就漏掉了关灯，
+    // 而静默路径按设计不写这个键 —— 灯永久亮着，排序的就绪判据恒为 false（2026-12-11 修）。
+    const manualRun = useAccountsStore.getState().refreshCredits(["a"]);
+    const pollingRun = useAccountsStore.getState().refreshCredits(["a"], { silent: true });
+    expect(useAccountsStore.getState().creditLoadingMap.a).toBe(true);
+
+    polling.resolve(creditOk(200));
+    await pollingRun;
+    manual.resolve(creditOk(100));
+    await manualRun;
+
+    const state = useAccountsStore.getState();
+    // 乱序保护不变：旧响应整次丢弃，新值留下。
+    expect(state.creditMap.a).toMatchObject({ totalRemaining: 200 });
+    // 关键：批次收尾统一熄灯，不再依赖「哪一次响应记得关」。
+    expect(state.creditLoadingMap.a).not.toBe(true);
+  });
+
+  it("两批非静默刷新重叠时，先结束的那批不得熄掉后一批的转圈", async () => {
+    const manual = createDeferred<CreditExpiry>();
+    const checkin = createDeferred<CreditExpiry>();
+    mocks.getCreditExpiry
+      .mockReturnValueOnce(manual.promise)
+      .mockReturnValueOnce(checkin.promise);
+
+    // 手动刷新与「签到成功后的补刷」同时覆盖 a：两批都会点灯，只有最后一批结束才该熄灯。
+    const manualRun = useAccountsStore.getState().refreshCredits(["a"]);
+    const checkinRun = useAccountsStore.getState().refreshCredits(["a"]);
+    expect(useAccountsStore.getState().creditLoadingMap.a).toBe(true);
+
+    manual.resolve(creditOk(100));
+    await manualRun;
+    // 后一批仍在取数：界面不能在这一刻说「已经好了」。
+    expect(useAccountsStore.getState().creditLoadingMap.a).toBe(true);
+
+    checkin.resolve(creditOk(200));
+    await checkinRun;
+
+    const state = useAccountsStore.getState();
+    expect(state.creditLoadingMap.a).not.toBe(true);
+    expect(state.creditMap.a).toMatchObject({ totalRemaining: 200 });
+  });
 });
 
 describe("deleteAccount：在途响应不得给已删账号写回数据", () => {

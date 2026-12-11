@@ -242,26 +242,37 @@ function lastUsedOrNull(value: number | null | undefined): number | null {
 
 export interface OrderedAccounts {
   ordered: AccountMeta[];
-  /** 第一个「即将到期」的账号（仅当全部账号积分已就绪时给出）。 */
+  /** 第一个「即将到期」的账号（仅当 `ready` 时给出；个别账号缺值不影响其余账号的判定）。 */
   priorityAccountId?: string;
-  /** 全部账号的积分都已加载完成（否则保持后端返回顺序，避免加载中跳动）。 */
+  /** 没有任何账号的积分请求还在途（否则保持后端返回顺序，避免加载中跳动）。 */
   ready: boolean;
 }
 
 /**
  * 账号卡片排序：有即将到期积分的账号优先，其次按最近到期时间、再按即将到期数量。
  *
- * 只有全部可见账号的积分都已加载完成才排序；加载中保持原顺序，避免每次轮询
- * 返回一部分结果就重排卡片（用户正在看的卡片会跳动）。排序稳定：同分保持原索引。
+ * ## 就绪判据只管「还在不在取数」，不管「有没有拿到过结果」
+ *
+ * `ready` 的语义是**没有任何账号的积分请求还在途**（`creditLoadingMap` 里没有 `true`）。
+ * 它**不要求**每个账号都成功取到过积分：查询失败、需重新登录、首屏还没轮到拉取的账号，
+ * 一律由 `creditPriorityRank`（缺值 → 3）与 `soonestRelevantExpiry`（缺值 → Infinity）
+ * 当作「缺值」排到最后，其余账号照常排序。
+ *
+ * 这是 2026-12-11 修掉的一个坑：以前判据是「每个账号都要有成功结果」，而
+ * `creditMap` 只存成功结果、`ensureCredits` 又会跳过 `needsRelogin` 的账号，
+ * 于是**库里只要有一个永久取不到积分的账号**，`ready` 就恒为 false，默认 / 积分到期时间 /
+ * 剩余积分三个维度全部静默退回后端顺序——用户看到的就是「排序莫名其妙变了，点什么都不管用」。
+ * 缺值排最后这条规则本来就写好了，不该被就绪判据挡在门外。
+ *
+ * 取数进行中仍保持原顺序：避免每次轮询返回一部分结果就重排卡片（用户正在看的卡片会跳动）。
+ * 排序稳定：同分保持原索引。
  */
 export function orderAccountsByCredit(
   accounts: AccountMeta[],
   creditMap: Record<string, CreditExpiry>,
   creditLoadingMap: Record<string, boolean>,
 ): OrderedAccounts {
-  const ready =
-    accounts.length > 0 &&
-    accounts.every((account) => Boolean(creditMap[account.id]) && !creditLoadingMap[account.id]);
+  const ready = accounts.length > 0 && accounts.every((account) => !creditLoadingMap[account.id]);
   if (!ready) return { ordered: accounts, ready: false };
 
   const ordered = accounts
@@ -313,7 +324,10 @@ export interface SortedAccounts extends OrderedAccounts {
 }
 
 /**
- * 积分类排序在有值判定上依赖积分是否全部加载完成，其余维度不依赖。
+ * 积分类排序的「有值判定」依赖**没有在途取数**，其余维度不依赖。
+ *
+ * 注意判据是「还在不在取数」，不是「是否每个账号都拿到过结果」：取不到积分的账号由
+ * 缺值规则排到最后，不会让整个列表退回原序（见 `orderAccountsByCredit` 的说明）。
  *
  * 导出给页面层用：刷新期间只有这些维度会退回后端顺序（需要冻结），其余维度的结果
  * 本来就不受 `ready` 影响，冻结反而会让用户刚点的排序不生效。
@@ -392,8 +406,8 @@ export function applyFrozenOrder<T extends { id: string }>(
  * 按当前排序偏好排列账号卡片。
  *
  * - `default` 直接复用 `orderAccountsByCredit`（行为完全一致），也是缺省值。
- * - 积分类维度（剩余积分 / 积分到期）在积分未全部就绪时保持后端顺序，避免卡片乱跳；
- *   名称 / 最近更新 / 最后使用 / 添加时间 / 恢复时间不依赖积分就绪。
+ * - 积分类维度（剩余积分 / 积分到期）在还有账号取数中时保持后端顺序，避免卡片乱跳；
+ *   名称 / 最近更新 / 最后使用 / 添加时间 / 恢复时间不依赖积分取数。
  * - **缺值恒排最后，与方向无关**：先按「有值 / 无值」分组再在组内按方向比较，
  *   否则升序时「没有限额」的账号会冲到最前面。同分保持传入顺序（稳定）。
  * - `priorityAccountId` 始终按默认排序的语义给出（「建议优先使用」徽标不随排序变化）。
@@ -405,7 +419,8 @@ export function sortAccounts(
 ): SortedAccounts {
   const base = orderAccountsByCredit(accounts, inputs.creditMap, inputs.creditLoadingMap);
   if (sort.key === "default") return { ...base, sort };
-  // 积分类维度：积分没加载完就保持后端顺序（此时 base.ordered 就是原数组）。
+  // 积分类维度：还有账号在取数就保持后端顺序（此时 base.ordered 就是原数组）。
+  // 取不到积分的账号不在此列——它按缺值排最后，不该拖住其余账号。
   if (needsCreditReady(sort.key) && !base.ready) return { ...base, sort };
 
   const now = inputs.now ?? Date.now();

@@ -59,12 +59,27 @@ function ids(list: AccountMeta[]): string[] {
 }
 
 describe("orderAccountsByCredit", () => {
-  it("keeps the original order until every credit is loaded", () => {
+  it("keeps the original order while any credit fetch is still in flight", () => {
     const accounts = [account("a"), account("b")];
     const result = orderAccountsByCredit(accounts, { a: credit({}) }, { b: true });
     expect(result.ready).toBe(false);
     expect(result.ordered.map((item) => item.id)).toEqual(["a", "b"]);
     expect(result.priorityAccountId).toBeUndefined();
+  });
+
+  it("still sorts when one account never gets any credit result", () => {
+    // creditMap 里干脆没有 b —— 查询失败 / 需重登 / 首屏还没轮到的账号就是这个形态。
+    // 以前 ready 因此恒为 false、整表退回后端顺序（用户说的「排序突然变了、点什么都不生效」）；
+    // 现在只把 b 按缺值排到最后，其余账号照常按积分优先级排。
+    const accounts = [account("a"), account("b"), account("soon")];
+    const creditMap: Record<string, CreditExpiry> = {
+      a: credit({ soonestExpireAt: now + 30 * 86_400_000 }),
+      soon: credit({ expiringSoonRemaining: 500, soonestExpireAt: now + 86_400_000 }),
+    };
+    const result = orderAccountsByCredit(accounts, creditMap, {});
+    expect(result.ready).toBe(true);
+    expect(result.ordered.map((item) => item.id)).toEqual(["soon", "a", "b"]);
+    expect(result.priorityAccountId).toBe("soon");
   });
 
   it("puts expiring-soon credits first, then expired, then normal", () => {
@@ -205,9 +220,10 @@ describe("sortAccounts 额度恢复时间", () => {
   });
 
   it("does not require credits to be ready", () => {
-    // 积分完全没加载（ready=false）也要能按恢复时间排序。
+    // 积分一处都没取到（`creditMap` 为空）也能按恢复时间排序：就绪判据只看「有没有在途取数」，
+    // 取不到的积分由各维度自己按缺值排最后，不再让整表退回原序。
     const result = sortAccounts(accounts, { key: "rateLimitRecovery", dir: "asc" }, inputs({ rateLimitMap }));
-    expect(result.ready).toBe(false);
+    expect(result.ready).toBe(true);
     expect(ids(result.ordered)[0]).toBe("fast");
   });
 });
@@ -285,13 +301,27 @@ describe("sortAccounts 剩余积分", () => {
   });
 
   it("keeps the backend order while credits are still loading", () => {
+    // 真正的「加载中」= 有账号的请求还在途（`creditLoadingMap`），而不是「结果不全」。
+    const result = sortAccounts(
+      accounts,
+      { key: "creditRemaining", dir: "desc" },
+      inputs({ creditMap: { mid: credit({ totalRemaining: 100 }) }, creditLoadingMap: { many: true } }),
+    );
+    expect(result.ready).toBe(false);
+    expect(ids(result.ordered)).toEqual(["mid", "many", "unlimited"]);
+  });
+
+  it("sorts the accounts that have data even if another one never gets any", () => {
+    // 库里有一个永远取不到积分的账号（查询失败 / 需重登 / 首屏还没轮到）时，
+    // 其余账号照常按剩余积分排，缺值的排到最后，不再让整表退回后端顺序。
     const result = sortAccounts(
       accounts,
       { key: "creditRemaining", dir: "desc" },
       inputs({ creditMap: { mid: credit({ totalRemaining: 100 }) } }),
     );
-    expect(result.ready).toBe(false);
+    expect(result.ready).toBe(true);
     expect(ids(result.ordered)).toEqual(["mid", "many", "unlimited"]);
+    // many / unlimited 都没有积分结果，按缺值保持原索引排在 mid 之后。
   });
 });
 
@@ -314,12 +344,13 @@ describe("sortAccounts 最近更新", () => {
   });
 
   it("does not require credits to be ready", () => {
+    // 与「额度恢复时间」同理：整库积分都空也能按采集时间排，缺采集时间的排最后。
     const result = sortAccounts(
       accounts,
       { key: "creditUpdated", dir: "desc" },
       inputs({ creditUpdatedAtMap }),
     );
-    expect(result.ready).toBe(false);
+    expect(result.ready).toBe(true);
     expect(ids(result.ordered)).toEqual(["new", "old", "never"]);
   });
 });

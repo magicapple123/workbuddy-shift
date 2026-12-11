@@ -25,6 +25,8 @@ import type {
   WbVariant,
 } from "@/lib/types";
 
+import { createCreditLoadingHolders } from "./credit-loading-holders";
+
 /** In-flight credit fetches, shared so a remount does not start a second round. */
 const creditInflight = new Set<string>();
 /**
@@ -62,6 +64,12 @@ function claimCreditRequest(id: string): number {
 function isLatestCreditRequest(id: string, seq: number): boolean {
   return creditRequestSeq.get(id) === seq;
 }
+
+/**
+ * 加载态的持有计数（见 `credit-loading-holders.ts`）：只有最后一个非静默持有者离开时才熄灯，
+ * 静默请求不参与，避免「抢占序号 → 响应被丢弃 → 没人熄灯」那盏常亮灯回来。
+ */
+const creditLoadingHolders = createCreditLoadingHolders();
 
 function fetchStatus(variant: WbVariant): Promise<AppStatus> {
   if (!statusInflight || statusInflight.variant !== variant) {
@@ -369,6 +377,8 @@ async function loadCredits(accountIds: string[], options: LoadCreditOptions) {
 
   for (const id of toFetch) creditInflight.add(id);
   if (!silent) {
+    // 先登记持有再点灯：收尾那一步（`.finally`）得有账可还。
+    creditLoadingHolders.acquire(toFetch);
     useAccountsStore.setState((s) => {
       const creditLoadingMap = { ...s.creditLoadingMap };
       for (const id of toFetch) creditLoadingMap[id] = true;
@@ -423,12 +433,48 @@ async function loadCredits(accountIds: string[], options: LoadCreditOptions) {
             creditFailureMap: failure
               ? { ...s.creditFailureMap, [id]: failure }
               : omitFailure(s.creditFailureMap, id),
-            creditLoadingMap: silent ? s.creditLoadingMap : { ...s.creditLoadingMap, [id]: false },
+            // 加载态**不在这里关**：交给整批结束后的收尾统一熄灯（见下面 `.finally` 的注释）。
           };
         });
       });
     }),
-  );
+  ).finally(() => {
+    /*
+      加载态在**整批结束后统一收尾**，不交给每个响应自己关（2026-12-11 修）。
+
+      以前每个响应到这里都会把 `creditLoadingMap[id]` 置 false，但上面那条乱序保护
+      （`!isLatestCreditRequest` 直接 return）会在「被更晚发起的请求抢占」时把这一行一起
+      跳过。而抢占方若是静默请求（定时轮询 / 退避重试 / 窗口恢复可见），它的写入分支按设计
+      不碰 `creditLoadingMap` —— 于是这盏灯永远亮着。排序的就绪判据正是「没有一盏灯亮着」，
+      卡死之后默认 / 积分到期时间 / 剩余积分三个维度全部退回后端顺序，用户看到的就是
+      「账号顺序莫名其妙变了，而且排菜单里点什么都不生效」。
+
+      收尾放在批次末尾后，关灯的责任不再由「某一次响应」承担：被抢占、乱序、静默都不影响，
+      这一批发过请求的账号在批次结束时一定熄灯。
+
+      写在 `.finally` 里而不是顺序流里：走到这里可能是正常结束，也可能是 `creditBatchSleep`
+      这类新加的步骤抛了异常——无论哪种，点亮的灯都必须有人熄，否则就是同一盏常亮灯。
+
+      熄灯的条件是「最后一个非静默持有者离开」（见 `credit-loading-holders.ts`）：同一账号
+      若先后有两批**非静默**刷新（签到成功后的补刷撞上主批），先结束的那批不再把后一批的
+      转圈提前熄掉——它会等后一批自己结束。
+    */
+    if (silent) return;
+    const settled = toFetch.filter((id) => creditLoadingHolders.release(id));
+    if (settled.length === 0) return;
+    useAccountsStore.setState((s) => {
+      const creditLoadingMap = { ...s.creditLoadingMap };
+      let changed = false;
+      for (const id of settled) {
+        if (id in creditLoadingMap) {
+          delete creditLoadingMap[id];
+          changed = true;
+        }
+      }
+      // 没有任何键需要清时返回空 patch，避免白触发一次重渲染。
+      return changed ? { creditLoadingMap } : {};
+    });
+  });
 
   useAccountsStore.setState((s) => ({
     lastCreditRefreshAt: options.touchLastRefresh === false ? s.lastCreditRefreshAt : Date.now(),
