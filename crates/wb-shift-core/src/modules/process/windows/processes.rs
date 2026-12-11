@@ -93,8 +93,7 @@ pub(crate) fn windows_tasklist_image_rows(image: &str) -> Vec<WindowsProcessRow>
 ///
 /// 供 CodeBuddy CLI / IDE / JetBrains 等探测器替代旧的 `Get-CimInstance Win32_Process`。
 /// 快照失败（权限不足 / 句柄耗尽）返回空集合，调用方自行回退
-/// [`windows_tasklist_image_rows`] 的 `tasklist` 兜底；映像名按 stem 比较，口径与
-/// [`windows_tasklist_image_rows`] 一致。
+/// [`windows_tasklist_image_rows`] 的 `tasklist` 兜底；比较时忽略 `.exe` 后缀与大小写。
 #[cfg(target_os = "windows")]
 pub(crate) fn snapshot_rows_for_images(images: &[String]) -> Vec<WindowsProcessRow> {
     let rows = match toolhelp::snapshot_process_rows() {
@@ -103,20 +102,10 @@ pub(crate) fn snapshot_rows_for_images(images: &[String]) -> Vec<WindowsProcessR
     };
     rows.into_iter()
         .filter(|row| {
-            let stem = row
-                .name
-                .rsplit('.')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            images.iter().any(|image| {
-                let want_stem = image
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                stem == want_stem || row.name.eq_ignore_ascii_case(image)
-            })
+            let stem = image_stem(&row.name);
+            images
+                .iter()
+                .any(|image| stem.eq_ignore_ascii_case(image_stem(image)))
         })
         .map(|row| WindowsProcessRow {
             pid: row.pid,
@@ -531,6 +520,18 @@ pub(crate) fn close_workbuddy_windows(variant: WbVariant, timeout_secs: i64) -> 
 #[cfg(test)]
 mod self_tree_guard_tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn snapshot_matches_the_image_name_instead_of_just_its_extension() {
+        let executable = std::env::current_exe().expect("test executable path");
+        let image = executable.file_name().expect("test image name");
+        let image = image.to_string_lossy().to_ascii_uppercase();
+        let rows = snapshot_rows_for_images(std::slice::from_ref(&image));
+
+        assert!(rows.iter().any(|row| row.pid == std::process::id()));
+        assert!(rows.iter().all(|row| row.name.eq_ignore_ascii_case(&image)));
+    }
 
     /// `/T` 的二次闸门：只在目标**不是**我们的祖先时才允许。
     ///

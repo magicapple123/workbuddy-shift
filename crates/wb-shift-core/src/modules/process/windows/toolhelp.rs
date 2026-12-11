@@ -385,7 +385,7 @@ mod imp {
     /// 读目标进程命令行（PEB → `RTL_USER_PROCESS_PARAMETERS.CommandLine`）；读不到返回 `None`。
     ///
     /// 布局按 **x64** PEB / 参数块解析：`ProcessParameters` 在 PEB 偏移 `0x20`，
-    /// `CommandLine` 在参数块偏移 `0x58`（`UNICODE_STRING`）。目标是 32 位进程、权限不足、
+    /// `CommandLine` 在参数块偏移 `0x70`（`UNICODE_STRING`）。目标是 32 位进程、权限不足、
     /// 或内存被回收时读取失败 → `None`，调用方必须按「身份无法核实」保守处理，**不得**
     /// 退回按映像名关进程。
     pub(crate) fn process_command_line(pid: u32) -> Option<String> {
@@ -426,15 +426,19 @@ mod imp {
             if parameters == 0 {
                 return None;
             }
-            let mut params = [0u8; 0x68];
+            const COMMAND_LINE_OFFSET: usize = 0x70;
+            let mut params = [0u8; COMMAND_LINE_OFFSET + std::mem::size_of::<UnicodeString>()];
             // SAFETY: `params` 长度与读取长度一致。
             if !unsafe { read_memory(handle, parameters, &mut params) } {
                 return None;
             }
+            let command_line = params.get(COMMAND_LINE_OFFSET..)?;
+            // x64 的 UNICODE_STRING 会在两个 u16 后填充 4 字节，再放指针。
+            let buffer_start = std::mem::offset_of!(UnicodeString, buffer);
             let cmdline = UnicodeString {
-                length: u16::from_ne_bytes(params.get(0x58..0x5A)?.try_into().ok()?),
-                maximum_length: u16::from_ne_bytes(params.get(0x5A..0x5C)?.try_into().ok()?),
-                buffer: usize::from_ne_bytes(params.get(0x5C..0x64)?.try_into().ok()?),
+                length: u16::from_ne_bytes(command_line.get(..2)?.try_into().ok()?),
+                maximum_length: u16::from_ne_bytes(command_line.get(2..4)?.try_into().ok()?),
+                buffer: usize::from_ne_bytes(command_line.get(buffer_start..)?.try_into().ok()?),
             };
             if cmdline.buffer == 0 || cmdline.length == 0 {
                 return None;
@@ -463,6 +467,19 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn command_line_can_be_read_from_the_current_process() {
+        let command_line = process_command_line(std::process::id()).expect("test command line");
+
+        for argument in std::env::args() {
+            assert!(
+                command_line.contains(&argument),
+                "missing argument: {argument}"
+            );
+        }
+    }
 
     /// 一行合成快照数据。
     fn image(pid: u32, name: &str) -> (u32, String) {
