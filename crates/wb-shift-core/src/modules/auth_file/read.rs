@@ -212,7 +212,12 @@ pub fn import_from_auth_file(variant: WbVariant) -> Option<Value> {
     imported_account_from_root(read_auth_file(variant)?, variant)
 }
 
-pub(super) fn imported_account_from_root(root: Value, variant: WbVariant) -> Option<Value> {
+/// 从「已经在内存里的认证文件根」构造账号记录（不重新读盘）。
+///
+/// `pub(crate)`：切号前的兜底入库（`account::ensure_live_account_saved`）拿到的就是它
+/// 自己刚读出来的那份根，再按路径读一次既多余又可能读到另一代（两次读之间客户端可能
+/// 正写退出标记）。可见性只放宽一档，不进公开 API。
+pub(crate) fn imported_account_from_root(root: Value, variant: WbVariant) -> Option<Value> {
     let account_obj = root
         .get("account")
         .filter(|v| v.is_object())

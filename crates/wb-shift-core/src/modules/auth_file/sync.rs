@@ -473,6 +473,20 @@ pub(crate) fn logout_marker_path(auth_path: &Path) -> PathBuf {
     PathBuf::from(marker)
 }
 
+/// 写回**之后**按档位再清一次退出标记（所有写入目标）。
+///
+/// 为什么写入内部已经清过一次还要在切号末尾再清：`restart=false`（客户端没关）时，
+/// 客户端可能在我们「写入 + 校验 + 清标记」之后才把自己的退出流程走完，把
+/// `<auth>.logged-out` 补写回来；客户端启动时**先看标记再看凭据**，标记在就等于没登录，
+/// 用户体感是「切换成功但仍然是未登录状态」。导出成独立函数，让调用方在启动客户端
+/// 之前（或切号返回之前）用同一套路径口径补一刀。
+pub fn clear_logout_markers(variant: WbVariant) -> Result<(), String> {
+    for path in variant.auth_file_write_targets() {
+        clear_logout_marker(&path)?;
+    }
+    Ok(())
+}
+
 pub(super) fn setdefault(map: &mut Map<String, Value>, key: &str, value: Value) {
     if !map.contains_key(key) {
         map.insert(key.to_string(), value);

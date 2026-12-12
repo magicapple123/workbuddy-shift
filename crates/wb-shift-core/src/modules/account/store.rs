@@ -190,6 +190,65 @@ pub fn import_local(variant: WbVariant) -> Result<Value, String> {
     Ok(account_meta(&saved))
 }
 
+/// 切号前的兜底入库：把官方客户端**当前登录**的账号先落进账号库，再允许切走。
+///
+/// # 为什么必须有这一步
+///
+/// 切号的最后一步是把目标账号写进官方认证文件，这一步会覆盖 live 的凭据。而
+/// `switch_account` 找「切走的那个账号」（`previous_live`）时只在**账号库**里查：
+/// 用户在官方客户端里直接登录了一个新账号、从没点过「导入本机」时，账号库里根本
+/// 没有这条记录，于是 `credential_owner::handoff::capture` 与 `adopt_live_credentials`
+/// 都不会执行，写回一落盘，它的 refresh token 就再也拿不回来了（用户体感：
+/// 「切完这个号就没了 / 要重新登录」）。
+///
+/// 这里在切走前补一次「按本机导入」：库里已有同 uid 记录就原样返回（行为不变），
+/// 没有才新增一条。所有失败都返回 `None`，不阻断切号 —— 与改造前一致。
+///
+/// 返回第二项表示**本次是否真的新增了记录**：只有新增时才该把所有权记成
+/// `official_client`（那是「本机导入」的口径）；已有记录的归属不能在这里被覆盖，
+/// 否则一个正由 Shift 续期的账号会被误标成客户端持有，保活随即停手。
+pub(crate) fn ensure_live_account_saved_at(
+    variant: WbVariant,
+    auth_path: &Path,
+    store_root: &Path,
+) -> Option<(Value, bool)> {
+    let root = crate::modules::auth_file::read_auth_file_at(auth_path)?;
+    let accounts = load_accounts_from_path(&accounts_file_in(store_root));
+    // 身份口径与写回/刷新同一处（uid 优先、回退 id），不在这里另写一份比较逻辑。
+    if let Some(existing) = accounts
+        .iter()
+        .find(|candidate| crate::modules::auth_file::same_account(candidate, &root))
+    {
+        return Some((existing.clone(), false));
+    }
+    let imported = crate::modules::auth_file::imported_account_from_root(root, variant)?;
+    let mut accounts = accounts;
+    let saved = upsert_collected_account(&mut accounts, imported);
+    save_accounts_at(&accounts_file_in(store_root), &accounts).ok()?;
+    Some((saved, true))
+}
+
+/// [`ensure_live_account_saved_at`] 的生产入口（真实认证文件路径 + 工具存储根）。
+///
+/// 由 `switch::execute::switch_account` 在关进程之后、写回之前调用；返回值与
+/// `previous_live` 的既有形状一致，调用方不需要为它改判断。
+pub fn ensure_live_account_saved(variant: WbVariant) -> Option<Value> {
+    let (saved, imported) = ensure_live_account_saved_at(
+        variant,
+        &variant.auth_file_path(),
+        &crate::modules::config::store_dir(),
+    )?;
+    if imported {
+        // 与 [`import_local`] 同一口径：这条记录采自 live 登录态，凭据仍由官方客户端
+        // 持有 → 所有权记 official_client，Shift 不得替它续期。
+        if let Err(error) = crate::modules::credential_owner::note_import_local(&saved) {
+            eprintln!("[account] 兜底入库的所有权状态写入失败（将按 unknown 处理）：{error}");
+        }
+        eprintln!("[account] 官方 live 账号此前不在账号库，已在切号前补录");
+    }
+    Some(saved)
+}
+
 /// 单测用的「下一次落盘失败」注入点（生产不编译）。
 ///
 /// 为什么需要它：刷新成功但账号库写不进去是本轮要修的一类真实故障（磁盘满、权限、

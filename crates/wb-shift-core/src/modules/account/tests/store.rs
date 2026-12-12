@@ -584,3 +584,62 @@
         assert!(get_str(&accounts[0], "id").is_some());
         assert_eq!(accounts[0]["access_token"], "new");
     }
+
+    /// 切号兜底入库：live 账号不在账号库时必须先补录，否则切走会连同它的 RT 一起
+    /// 被写回覆盖（本机实症：「切完这个号就没了」）。
+    ///
+    /// 覆盖三条：库里没有 → 新增一条；库里已有 → 原样返回且不重复追加（保持既有
+    /// 行为）；认证文件缺失 → `None`（不阻断切号，与改造前一致）。
+    #[test]
+    fn ensure_live_account_saved_backfills_missing_live_account() {
+        use crate::modules::variant::WbVariant;
+
+        let root = std::env::temp_dir().join(format!(
+            "wb-shift-live-backfill-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store_root = root.join("store");
+        std::fs::create_dir_all(&store_root).expect("创建沙箱存储根");
+        let auth_path = root.join("workbuddy-desktop.info");
+        std::fs::write(
+            &auth_path,
+            serde_json::to_vec(&json!({
+                "account": {"uid": "uid-live", "nickname": "本机账号"},
+                "auth": {"accessToken": "AT", "refreshToken": "RT", "tokenType": "Bearer"},
+                "allAccounts": [],
+            }))
+            .expect("序列化认证文件"),
+        )
+        .expect("写入沙箱认证文件");
+
+        // ① 库里没有这条 uid：补录一条，并标记「本次确实新增」。
+        let (saved, imported) = ensure_live_account_saved_at(WbVariant::Cn, &auth_path, &store_root)
+            .expect("live 账号应能补录");
+        assert!(imported, "首次补录必须报告新增");
+        assert_eq!(get_str(&saved, "uid").as_deref(), Some("uid-live"));
+        assert_eq!(get_str(&saved, "access_token").as_deref(), Some("AT"));
+        let after_first = load_accounts_at(&accounts_file_in(&store_root));
+        assert_eq!(after_first.len(), 1, "补录后账号库应只有一条");
+
+        // ② 再调一次：已有同 uid 记录 → 原样返回、不新增、id 不变。
+        let (again, imported_again) =
+            ensure_live_account_saved_at(WbVariant::Cn, &auth_path, &store_root)
+                .expect("已有记录时应直接返回");
+        assert!(!imported_again, "已有记录不得再次报告新增");
+        assert_eq!(get_str(&again, "id"), get_str(&saved, "id"), "id 必须稳定");
+        assert_eq!(
+            load_accounts_at(&accounts_file_in(&store_root)).len(),
+            1,
+            "重复调用不得追加记录"
+        );
+
+        // ③ 认证文件不存在（已退出登录）：返回 None，账号库不受影响。
+        std::fs::remove_file(&auth_path).expect("删除沙箱认证文件");
+        assert!(
+            ensure_live_account_saved_at(WbVariant::Cn, &auth_path, &store_root).is_none(),
+            "没有 live 登录态时不该凭空造出账号"
+        );
+        assert_eq!(load_accounts_at(&accounts_file_in(&store_root)).len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }

@@ -201,6 +201,11 @@ pub fn switch_account(
         target_is_current_live,
         handoff_ready,
     )?;
+    // 凭据写入互斥**预检**（抢一次立即释放，不进入临界区）：写回是整次切换的最后一步，
+    // 而刷新侧最长持锁 30s（`auth_file/sync.rs` 文件头）。不预检就会出现「关进程、
+    // 恢复/复制/同步会话全都做完，才在写回处拿到 busy」——整次切换白做，用户只看到
+    // 「切换失败」。这里提前回答「现在能不能切」，失败发生在改动任何东西之前。
+    drop(auth_file::try_acquire_credential_write_lock()?);
     let backup = auth_file::backup_auth_file(variant);
 
     let mut copy_report: Option<Value> = None;
@@ -401,11 +406,14 @@ pub fn switch_account(
     // （不发刷新请求、不取 credentials.lock）。这样“切走”不会在库里留下上一代 RT；
     // 拿不到明文（信封/读不出/身份不明）时下一次状态记为 handoff_pending，切回必须
     // 重新授权或走安全交接，不能把无法证明的代次交给客户端。
-    let previous_live = auth_file::read_auth_file(variant).and_then(|root| {
-        account::load_accounts().into_iter().find(|candidate| {
-            account::variant_of(candidate) == variant && auth_file::same_account(candidate, &root)
-        })
-    });
+    //
+    // 这里改成「找不到就先补录」。旧实现在账号库之外**什么都不做**，于是
+    // 用户在官方客户端里直接登录、没点过「导入本机」就切号时，那个账号既拿不到登录态
+    // 快照、也不会被 adopt，写回一落盘它的 RT 就永久丢了（切回来只能重新登录）。
+    // 补录口径与 `import_local` 完全一致（同一条 live 认证文件、同一个字段映射），
+    // 已有同 uid 记录时原样返回，行为与改造前逐字相同。
+    let previous_live = account::ensure_live_account_saved(variant)
+        .filter(|candidate| account::variant_of(candidate) == variant);
     let target_id = account::get_str(&acc, "id");
     let previous_live_id = previous_live
         .as_ref()
@@ -505,6 +513,10 @@ pub fn switch_account(
         if !restored {
             auth_file::write_back_credentials(&acc, variant)?;
         }
+        // 写回/恢复的末尾再清一次退出标记：客户端启动时**先看标记再看凭据**，
+        // `restart=false`（客户端没关）时它可能在上一步之后才把 `.logged-out`
+        // 补写回来，用户看到的就是「切换成功但仍是未登录」。
+        auth_file::clear_logout_markers(variant)?;
     }
     if restart {
         progress("正在启动 WorkBuddy…");
