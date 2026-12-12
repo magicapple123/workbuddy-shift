@@ -300,6 +300,33 @@ describe("续期所有权：账号页顶部状态条", () => {
     expect(inflight?.tone).toBe("danger");
     expect(inflight?.items[0].count).toBe(2);
   });
+
+  it("官方客户端持有 + 无待处理队列：灰色信息条，不提迁移期与逐个处理", () => {
+    const model = renewalBannerModel(
+      snapshot([entry("a", "official_client", false), entry("b", "official_client", false)]),
+      0,
+    );
+    expect(model?.tone).toBe("muted");
+    expect(model?.title).toContain("由官方客户端持有");
+    expect(model?.title).not.toContain("迁移期");
+    expect(model?.body).not.toContain("逐个处理");
+  });
+
+  it("官方客户端持有 + 有队列：正文提示其中多少个需要各登录一次", () => {
+    const model = renewalBannerModel(
+      snapshot([entry("a", "official_client", false), entry("b", "official_client", false)]),
+      2,
+    );
+    expect(model?.tone).toBe("muted");
+    expect(model?.body).toContain("逐个处理");
+  });
+
+  it("迁移期（unknown）+ 有队列：warning 且正文保留逐个处理指路", () => {
+    const model = renewalBannerModel(snapshot([entry("a", "unknown", false)]), 1);
+    expect(model?.tone).toBe("warning");
+    expect(model?.title).toContain("迁移期");
+    expect(model?.body).toContain("逐个处理");
+  });
 });
 
 describe("续期所有权：工具栏「续期当前档位」门控", () => {

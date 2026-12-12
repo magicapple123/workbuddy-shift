@@ -53,7 +53,7 @@ export function RenewalStatusBanner({
   guide?: { remaining: number; open: boolean; onToggle: () => void };
 }) {
   const { snapshot, loading, error, refresh } = controller;
-  const model = renewalBannerModel(snapshot);
+  const model = renewalBannerModel(snapshot, guide?.remaining ?? 0);
   const settingsHref = "/settings#settings-renewal-role";
   // 演示 / 截图模式没有后端：整块状态条不渲染（避免显示成「读取失败」）。
   if (api.isDemoMode()) return null;

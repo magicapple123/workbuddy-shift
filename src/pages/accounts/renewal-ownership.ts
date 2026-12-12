@@ -370,6 +370,9 @@ export interface RenewalBannerModel {
  */
 export function renewalBannerModel(
   snapshot: RenewalOwnershipSnapshot | null,
+  // actionable = `renewalActionQueue(...).length`：真正需要用户动手的账号数。
+  // 为 0 时不得再写「点右侧『逐个处理』」——那个按钮只在 remaining > 0 时渲染。
+  actionable = 0,
 ): RenewalBannerModel | null {
   if (!snapshot) return null;
   const counts = new Map<RenewalOwner, number>();
@@ -377,6 +380,9 @@ export function renewalBannerModel(
     counts.set(account.owner, (counts.get(account.owner) ?? 0) + 1);
   }
   const blocked = snapshot.accounts.filter((account) => !account.allowed).length;
+  // 「官方客户端持有」是切号后的正常状态，不等于迁移期；迁移期只认 unknown。
+  const migration = counts.get("unknown") ?? 0;
+  const clientHeld = counts.get("official_client") ?? 0;
   const items = [
     { label: "官方客户端持有", count: counts.get("official_client") ?? 0 },
     { label: "所有权待确认（迁移期）", count: counts.get("unknown") ?? 0 },
@@ -401,23 +407,63 @@ export function renewalBannerModel(
 
   const relogin = (counts.get("revoked") ?? 0) + (counts.get("response_unknown") ?? 0);
   const danger = relogin > 0 || snapshot.inflightCount > 0;
+  // 危险分支：渲染文案与改动前逐字一致（revoked / response_unknown / inflight）。
+  if (danger) {
+    return {
+      tone: "danger",
+      title:
+        blocked === 0 && snapshot.inflightCount === 0
+          ? `续期主机已就绪：${snapshot.accounts.length} 个账号都由本机负责续期`
+          : blocked > 0
+            ? `迁移期：${blocked} 个账号当前不会自动续期`
+            : "有 1 次续期请求结果未知（上次进程中断）",
+      body:
+        blocked === 0 && snapshot.inflightCount === 0
+          ? "本机是唯一续期主机。同一时刻请勿让另一台设备也设为负责续期，也不要在官方客户端里同时使用这些账号。"
+          : "被阻止的账号不会发出刷新令牌请求（0 次），也没有账号库写入。" +
+            "点右侧「逐个处理」可以按队列一个一个走完（每个账号只需登录一次），逐账号的恢复步骤见下方对应卡片。",
+      items:
+        snapshot.inflightCount > 0
+          ? [{ label: "上次续期结果未知", count: snapshot.inflightCount }, ...items]
+          : items,
+    };
+  }
+  // 迁移期只统计 unknown：这个分支的账号必然需要逐个处理，队列非空。
+  if (migration > 0) {
+    return {
+      tone: "warning",
+      title: `迁移期：${migration} 个账号当前不会自动续期`,
+      body:
+        "被阻止的账号不会发出刷新令牌请求（0 次），也没有账号库写入。" +
+        "点右侧「逐个处理」可以按队列一个一个走完（每个账号只需登录一次），逐账号的恢复步骤见下方对应卡片。",
+      items,
+    };
+  }
+  // 官方客户端持有：切号后的正常状态，降为灰色信息条；只有真有账号要动手时才提按钮。
+  if (clientHeld > 0 && actionable > 0) {
+    return {
+      tone: "muted",
+      title: `${clientHeld} 个账号由官方客户端持有，本机不替它们续期`,
+      body: `这 ${clientHeld} 个账号由官方客户端持有，本机不会替它们发刷新请求；其中 ${actionable} 个需要你各登录一次，点右侧「逐个处理」按队列走完。`,
+      items,
+    };
+  }
+  if (clientHeld > 0) {
+    return {
+      tone: "muted",
+      title: `${clientHeld} 个账号由官方客户端持有，本机不替它们续期`,
+      body:
+        "这些账号由官方客户端持有：本机不会替它们发刷新请求（这是切号后的正常状态）。" +
+        "不需要任何操作；要切走时直接切号即可（有登录态快照时无需重新授权）。",
+      items,
+    };
+  }
   return {
-    tone: danger ? "danger" : blocked > 0 ? "warning" : "success",
-    title:
-      blocked === 0 && snapshot.inflightCount === 0
-        ? `续期主机已就绪：${snapshot.accounts.length} 个账号都由本机负责续期`
-        : blocked > 0
-          ? `迁移期：${blocked} 个账号当前不会自动续期`
-          : "有 1 次续期请求结果未知（上次进程中断）",
+    tone: "success",
+    title: `续期主机已就绪：${snapshot.accounts.length} 个账号都由本机负责续期`,
     body:
-      blocked === 0 && snapshot.inflightCount === 0
-        ? "本机是唯一续期主机。同一时刻请勿让另一台设备也设为负责续期，也不要在官方客户端里同时使用这些账号。"
-        : "被阻止的账号不会发出刷新令牌请求（0 次），也没有账号库写入。" +
-          "点右侧「逐个处理」可以按队列一个一个走完（每个账号只需登录一次），逐账号的恢复步骤见下方对应卡片。",
-    items:
-      snapshot.inflightCount > 0
-        ? [{ label: "上次续期结果未知", count: snapshot.inflightCount }, ...items]
-        : items,
+      "本机是唯一续期主机。同一时刻请勿让另一台设备也设为负责续期，也不要在官方客户端里同时使用这些账号。",
+    items,
   };
 }
 
