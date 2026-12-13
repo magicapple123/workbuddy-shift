@@ -275,8 +275,8 @@ pub use source::{
     CREDENTIAL_SOURCE_FIELD,
 };
 pub use store::{
-    accounts_file_in, delete_account, find_account, import_local, load_accounts, load_accounts_at,
-    save_accounts, save_accounts_at, upsert_account,
+    accounts_file_in, delete_account, ensure_live_account_saved, find_account, import_local,
+    load_accounts, load_accounts_at, save_accounts, save_accounts_at, upsert_account,
 };
 
 /// 单测用的落盘失败注入点（只在 `cfg(test)` 下存在，见 [`store::fail_injection`]）。

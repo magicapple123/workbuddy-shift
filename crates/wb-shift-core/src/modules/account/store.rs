@@ -190,6 +190,103 @@ pub fn import_local(variant: WbVariant) -> Result<Value, String> {
     Ok(account_meta(&saved))
 }
 
+/// 切号前的兜底入库：把官方客户端**当前登录**的账号先落进账号库，再允许切走。
+///
+/// # 为什么必须有这一步
+///
+/// 切号的最后一步是把目标账号写进官方认证文件，这一步会覆盖 live 的凭据。而
+/// `switch_account` 找「切走的那个账号」（`previous_live`）时只在**账号库**里查：
+/// 用户在官方客户端里直接登录了一个新账号、从没点过「导入本机」时，账号库里根本
+/// 没有这条记录，于是 `credential_owner::handoff::capture` 与 `adopt_live_credentials`
+/// 都不会执行，写回一落盘，它的 refresh token 就再也拿不回来了（用户体感：
+/// 「切完这个号就没了 / 要重新登录」）。
+///
+/// 这里在切走前补一次「按本机导入」：库里已有同 uid 记录就原样返回（行为不变），
+/// 没有才新增一条。所有失败都返回 `None`，不阻断切号 —— 与改造前一致。
+///
+/// 返回第二项表示**本次是否真的新增了记录**：只有新增时才该把所有权记成
+/// `official_client`（那是「本机导入」的口径）；已有记录的归属不能在这里被覆盖，
+/// 否则一个正由 Shift 续期的账号会被误标成客户端持有，保活随即停手。
+pub(crate) fn ensure_live_account_saved_at(
+    variant: WbVariant,
+    auth_path: &Path,
+    store_root: &Path,
+) -> Option<(Value, bool)> {
+    let root = crate::modules::auth_file::read_auth_file_at(auth_path)?;
+    // 账号库**存在但读不出来**（截断 / 不是数组）时不补录：`load_accounts_from_path` 对坏
+    // 文件返回空表，照着它补录会把这条写成唯一一条，整库就此丢失。这里宁可本次不补录
+    // （退回旧行为：`previous_live=None`，与改造前一致），也不制造一次不可逆的数据丢失。
+    let accounts_path = accounts_file_in(store_root);
+    let accounts: Vec<Value> = match std::fs::read_to_string(&accounts_path) {
+        Ok(text) if text.trim().is_empty() => Vec::new(),
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Array(items)) => items,
+            _ => return None,
+        },
+        // 文件不存在 = 空库，可以补录；其它 IO 错误（权限 / 被占用）一律不补。
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return None,
+    };
+    // 身份口径与写回/刷新同一处（uid 优先、回退 id）。**档位过滤必须放在 find 里**：
+    // 跨档位同 uid 的记录若先被 `same_account` 命中、再在调用方按档位丢掉，结果仍是
+    // `previous_live=None`，那个子集照样会在写回时丢号。
+    if let Some(existing) = accounts.iter().find(|candidate| {
+        variant_of(candidate) == variant
+            && crate::modules::auth_file::same_account(candidate, &root)
+    }) {
+        return Some((existing.clone(), false));
+    }
+    let imported = crate::modules::auth_file::imported_account_from_root(root, variant)?;
+    // 跨档位同 uid：库里可能只有另一档位的同 uid 记录（同一个 oneid、两个产品域）。
+    // `upsert_collected_account` 只按 uid 归并、并继承既有 `variant`，直接 upsert 会把本档位
+    // 的凭据写进另一档位那条记录（variant 仍是旧的）——下一次 find 依旧落空，凭据照丢。
+    // 因此这条路强制走追加：两条记录各带自己的 `variant`，后续按 `id` 操作互不影响。
+    let occupied_by_other_variant = accounts.iter().any(|candidate| {
+        variant_of(candidate) != variant
+            && crate::modules::auth_file::same_account(candidate, &root)
+    });
+    let before = accounts.len();
+    let mut accounts = accounts;
+    let saved = if occupied_by_other_variant {
+        let mut appended = imported;
+        if get_str(&appended, "id").is_none() {
+            appended["id"] = Value::String(uuid::Uuid::new_v4().to_string());
+        }
+        accounts.push(appended.clone());
+        appended
+    } else {
+        upsert_collected_account(&mut accounts, imported)
+    };
+    // 「本次是否新增」看**真的追加了没有**，不能看 `same_account` 是否命中：live 只有
+    // `email` 没有 `uid` 时 `same_account` 落空，而 `upsert_collected_account` 会按 email
+    // 命中既有记录并原样返回。把它当新号去 `note_import_local`，会把一个正由 Shift 续期
+    // 的账号标成 `official_client`，保活随即静默停手 —— 正是本函数要防的那件事。
+    let appended = accounts.len() > before;
+    save_accounts_at(&accounts_path, &accounts).ok()?;
+    Some((saved, appended))
+}
+
+/// [`ensure_live_account_saved_at`] 的生产入口（真实认证文件路径 + 工具存储根）。
+///
+/// 由 `switch::execute::switch_account` 在关进程之后、写回之前调用；返回值与
+/// `previous_live` 的既有形状一致，调用方不需要为它改判断。
+pub fn ensure_live_account_saved(variant: WbVariant) -> Option<Value> {
+    let (saved, imported) = ensure_live_account_saved_at(
+        variant,
+        &variant.auth_file_path(),
+        &crate::modules::config::store_dir(),
+    )?;
+    if imported {
+        // 与 [`import_local`] 同一口径：这条记录采自 live 登录态，凭据仍由官方客户端
+        // 持有 → 所有权记 official_client，Shift 不得替它续期。
+        if let Err(error) = crate::modules::credential_owner::note_import_local(&saved) {
+            eprintln!("[account] 兜底入库的所有权状态写入失败（将按 unknown 处理）：{error}");
+        }
+        eprintln!("[account] 官方 live 账号此前不在账号库，已在切号前补录");
+    }
+    Some(saved)
+}
+
 /// 单测用的「下一次落盘失败」注入点（生产不编译）。
 ///
 /// 为什么需要它：刷新成功但账号库写不进去是本轮要修的一类真实故障（磁盘满、权限、

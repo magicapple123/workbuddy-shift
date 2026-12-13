@@ -584,3 +584,202 @@
         assert!(get_str(&accounts[0], "id").is_some());
         assert_eq!(accounts[0]["access_token"], "new");
     }
+
+    /// 切号兜底入库：live 账号不在账号库时必须先补录，否则切走会连同它的 RT 一起
+    /// 被写回覆盖（本机实症：「切完这个号就没了」）。
+    ///
+    /// 覆盖三条：库里没有 → 新增一条；库里已有 → 原样返回且不重复追加（保持既有
+    /// 行为）；认证文件缺失 → `None`（不阻断切号，与改造前一致）。
+    #[test]
+    fn ensure_live_account_saved_backfills_missing_live_account() {
+        use crate::modules::variant::WbVariant;
+
+        let root = std::env::temp_dir().join(format!(
+            "wb-shift-live-backfill-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store_root = root.join("store");
+        std::fs::create_dir_all(&store_root).expect("创建沙箱存储根");
+        let auth_path = root.join("workbuddy-desktop.info");
+        std::fs::write(
+            &auth_path,
+            serde_json::to_vec(&json!({
+                "account": {"uid": "uid-live", "nickname": "本机账号"},
+                "auth": {"accessToken": "AT", "refreshToken": "RT", "tokenType": "Bearer"},
+                "allAccounts": [],
+            }))
+            .expect("序列化认证文件"),
+        )
+        .expect("写入沙箱认证文件");
+
+        // ① 库里没有这条 uid：补录一条，并标记「本次确实新增」。
+        let (saved, imported) = ensure_live_account_saved_at(WbVariant::Cn, &auth_path, &store_root)
+            .expect("live 账号应能补录");
+        assert!(imported, "首次补录必须报告新增");
+        assert_eq!(get_str(&saved, "uid").as_deref(), Some("uid-live"));
+        assert_eq!(get_str(&saved, "access_token").as_deref(), Some("AT"));
+        let after_first = load_accounts_at(&accounts_file_in(&store_root));
+        assert_eq!(after_first.len(), 1, "补录后账号库应只有一条");
+
+        // ② 再调一次：已有同 uid 记录 → 原样返回、不新增、id 不变。
+        let (again, imported_again) =
+            ensure_live_account_saved_at(WbVariant::Cn, &auth_path, &store_root)
+                .expect("已有记录时应直接返回");
+        assert!(!imported_again, "已有记录不得再次报告新增");
+        assert_eq!(get_str(&again, "id"), get_str(&saved, "id"), "id 必须稳定");
+        assert_eq!(
+            load_accounts_at(&accounts_file_in(&store_root)).len(),
+            1,
+            "重复调用不得追加记录"
+        );
+
+        // ③ 认证文件不存在（已退出登录）：返回 None，账号库不受影响。
+        std::fs::remove_file(&auth_path).expect("删除沙箱认证文件");
+        assert!(
+            ensure_live_account_saved_at(WbVariant::Cn, &auth_path, &store_root).is_none(),
+            "没有 live 登录态时不该凭空造出账号"
+        );
+        assert_eq!(load_accounts_at(&accounts_file_in(&store_root)).len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 兜底入库的沙箱：临时根 + 存储根 + live 认证文件路径。
+    fn backfill_sandbox(name: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "wb-shift-backfill-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = root.join("store");
+        std::fs::create_dir_all(&store).expect("创建沙箱存储根");
+        let auth = root.join("workbuddy-desktop.info");
+        (root, store, auth)
+    }
+
+    fn write_live_file(path: &Path, account: Value, auth: Value) {
+        std::fs::write(
+            path,
+            serde_json::to_vec(&json!({"account": account, "auth": auth, "allAccounts": []}))
+                .expect("序列化认证文件"),
+        )
+        .expect("写入认证文件");
+    }
+
+    /// 只有 `email` 没有 `uid` 的 live：`same_account` 落空，由 `upsert_collected_account`
+    /// 按 email 命中既有记录。此时**不得**报告「新增」——否则 `note_import_local` 会把一个
+    /// 正由 Shift 续期的账号改判成 `official_client`，保活静默停手。
+    #[test]
+    fn ensure_live_account_saved_does_not_reclaim_owner_on_email_match() {
+        use crate::modules::variant::WbVariant;
+
+        let (root, store, auth) = backfill_sandbox("email");
+        std::fs::write(
+            &accounts_file_in(&store),
+            serde_json::to_vec(&json!([{
+                "id": "acc-1",
+                "uid": "uid-x",
+                "email": "a@b.c",
+                "variant": "cn",
+                "access_token": "OLD",
+                "refresh_token": "RT",
+            }]))
+            .expect("序列化账号库"),
+        )
+        .expect("写入账号库");
+        write_live_file(
+            &auth,
+            json!({"email": "a@b.c", "nickname": "邮箱号"}),
+            json!({"accessToken": "AT2", "refreshToken": "RT2"}),
+        );
+
+        let (saved, imported) =
+            ensure_live_account_saved_at(WbVariant::Cn, &auth, &store).expect("应命中既有记录");
+        assert!(!imported, "email 命中的既有记录不得报告新增");
+        assert_eq!(get_str(&saved, "id").as_deref(), Some("acc-1"));
+        assert_eq!(
+            load_accounts_at(&accounts_file_in(&store)).len(),
+            1,
+            "不得额外追加"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 账号库存在但解析不了：不补录、原样保留坏档（否则会把它重写成只有 1 条）。
+    #[test]
+    fn ensure_live_account_saved_refuses_when_accounts_file_is_corrupt() {
+        use crate::modules::variant::WbVariant;
+
+        let (root, store, auth) = backfill_sandbox("corrupt");
+        write_live_file(
+            &auth,
+            json!({"uid": "uid-live"}),
+            json!({"accessToken": "AT", "refreshToken": "RT"}),
+        );
+        let path = accounts_file_in(&store);
+        std::fs::write(&path, b"{broken").expect("写入坏档");
+
+        assert!(
+            ensure_live_account_saved_at(WbVariant::Cn, &auth, &store).is_none(),
+            "坏档不得补录"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("读回坏档"),
+            "{broken",
+            "坏档必须原样保留，不能被写成单条账号库"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 跨档位同 uid：另一档位的记录必须原样保留，本档位另存一条（各带自己的 variant），
+    /// 第二次调用幂等。旧实现按 uid 归并 + 继承既有 variant，会把本档位凭据写进另一档位
+    /// 那条记录，下一次按档位 find 依旧落空 —— 凭据照样丢。
+    #[test]
+    fn ensure_live_account_saved_keeps_other_variant_record_intact() {
+        use crate::modules::variant::WbVariant;
+
+        let (root, store, auth) = backfill_sandbox("variant");
+        std::fs::write(
+            &accounts_file_in(&store),
+            serde_json::to_vec(&json!([{
+                "id": "ai-1",
+                "uid": "uid-live",
+                "variant": "ai",
+                "access_token": "AI",
+                "refresh_token": "RTAI",
+            }]))
+            .expect("序列化账号库"),
+        )
+        .expect("写入账号库");
+        write_live_file(
+            &auth,
+            json!({"uid": "uid-live", "nickname": "同 uid"}),
+            json!({"accessToken": "AT", "refreshToken": "RT"}),
+        );
+
+        let (saved, imported) =
+            ensure_live_account_saved_at(WbVariant::Cn, &auth, &store).expect("跨档位也要补录");
+        assert!(imported, "跨档位同 uid 必须新增一条本档位记录");
+        assert_eq!(get_str(&saved, "variant").as_deref(), Some("cn"));
+
+        let accounts = load_accounts_at(&accounts_file_in(&store));
+        assert_eq!(accounts.len(), 2, "两条记录各带自己的档位");
+        let ai = accounts
+            .iter()
+            .find(|candidate| get_str(candidate, "id").as_deref() == Some("ai-1"))
+            .expect("另一档位记录仍在");
+        assert_eq!(
+            get_str(ai, "access_token").as_deref(),
+            Some("AI"),
+            "另一档位的凭据不得被覆盖"
+        );
+        assert_eq!(get_str(ai, "variant").as_deref(), Some("ai"), "档位不得被改写");
+
+        let (_, again) =
+            ensure_live_account_saved_at(WbVariant::Cn, &auth, &store).expect("第二次应命中本档位");
+        assert!(!again, "第二次不得再追加");
+        assert_eq!(load_accounts_at(&accounts_file_in(&store)).len(), 2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
