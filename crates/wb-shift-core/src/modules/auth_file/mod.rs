@@ -37,6 +37,9 @@ pub use read::{
     backup_auth_file, build_account_obj, build_auth_obj, import_from_auth_file, read_auth_file,
     read_auth_file_at,
 };
+// 兜底入库（切号前把官方 live 账号落进账号库）要复用「根 → 账号记录」的同一口径，
+// 不在 account 侧另写一份字段映射。crate 可见即够，不进公开 API。
+pub(crate) use read::imported_account_from_root;
 // 凭据写入互斥与切号写回（issue #202）：两个入口（切号 / 令牌刷新）都从这里取锁，
 // 保证「读快照 → 写回」与「刷新 → 回写」不会交叉覆盖。
 pub use sync::{
@@ -49,6 +52,8 @@ pub use sync::{
 pub(crate) use sync::same_account;
 // 登录态快照恢复也要清退出标记：口径与写回共用一处，避免两套「标记路径」漂移。
 pub(crate) use sync::clear_logout_marker;
+// 切号末尾的「写后再清一次」入口（restart=false 时客户端可能补写标记）。
+pub use sync::clear_logout_markers;
 pub(crate) use sync::logout_marker_path;
 
 #[cfg(test)]

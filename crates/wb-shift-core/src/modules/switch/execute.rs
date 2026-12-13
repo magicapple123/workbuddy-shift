@@ -182,6 +182,16 @@ pub fn switch_account(
     let target_is_current_live = auth_file::read_auth_file(variant)
         .as_ref()
         .is_some_and(|root| auth_file::same_account(&acc, root));
+    // 凭据写入互斥**预检**（抢一次立即释放，不进入临界区）：写回是整次切换的最后一步，
+    // 而刷新侧最长持锁 30s（`auth_file/sync.rs` 文件头）。不预检就会出现「关进程、
+    // 恢复/复制/同步会话全都做完，才在写回处拿到 busy」——整次切换白做，用户只看到
+    // 「切换失败」。
+    //
+    // **位置是安全边界，不能往下挪**：`claim_back_for_switch` 会把目标账号的 owner 从
+    // `official_client` 改判成 `shift`。若 busy 在它之后才返回，切号中止、认证文件一个字
+    // 没动，账号却停在 `owner=shift`，而凭据仍在客户端手里 —— 保活随后拿这一代 RT 去刷、
+    // 轮换，客户端那份变陈旧 → 12153。放在这里，失败时盘上状态与进入前逐字相同。
+    drop(auth_file::try_acquire_credential_write_lock()?);
     // 0.10.3：切回「交接时的那一代」时先尝试收回所有权。
     //
     // 0.10.4 起，信封账号改走「登录态快照」：切走时把客户端的 account+auth 原样存一份，
@@ -401,11 +411,14 @@ pub fn switch_account(
     // （不发刷新请求、不取 credentials.lock）。这样“切走”不会在库里留下上一代 RT；
     // 拿不到明文（信封/读不出/身份不明）时下一次状态记为 handoff_pending，切回必须
     // 重新授权或走安全交接，不能把无法证明的代次交给客户端。
-    let previous_live = auth_file::read_auth_file(variant).and_then(|root| {
-        account::load_accounts().into_iter().find(|candidate| {
-            account::variant_of(candidate) == variant && auth_file::same_account(candidate, &root)
-        })
-    });
+    //
+    // 这里改成「找不到就先补录」。旧实现在账号库之外**什么都不做**，于是
+    // 用户在官方客户端里直接登录、没点过「导入本机」就切号时，那个账号既拿不到登录态
+    // 快照、也不会被 adopt，写回一落盘它的 RT 就永久丢了（切回来只能重新登录）。
+    // 补录口径与 `import_local` 完全一致（同一条 live 认证文件、同一个字段映射），
+    // 已有同 uid 记录时原样返回、不新增、不改归属，行为与改造前逐字相同。
+    // 档位过滤已在 `ensure_live_account_saved` 内部完成（放进 find 里），这里不再二次筛。
+    let previous_live = account::ensure_live_account_saved(variant);
     let target_id = account::get_str(&acc, "id");
     let previous_live_id = previous_live
         .as_ref()
@@ -505,6 +518,17 @@ pub fn switch_account(
         if !restored {
             auth_file::write_back_credentials(&acc, variant)?;
         }
+    }
+    // 写回/恢复之后、拉起客户端之前再清一次退出标记（best-effort，且**必须覆盖
+    // `already_logged_in`**：那条路径根本不进上面这个块，标记会永远留着）。
+    //
+    // - 客户端启动时**先看标记再看凭据**，`restart=false` 时它可能在上一步之后才把
+    //   `<auth>.logged-out` 补写回来；
+    // - 不让它硬失败：此时认证文件已是目标账号，返回「切换失败」与盘上状态矛盾，而且
+    //   `restart=true` 时客户端根本没被拉起 —— 用户要的是「能登进去」，不是「标记清干净」。
+    //   失败只记一行日志，清理动作由下一次切号或客户端自己覆盖。
+    if let Err(error) = auth_file::clear_logout_markers(variant) {
+        eprintln!("[switch] 退出标记清理失败（凭据已写入，客户端可能显示未登录）：{error}");
     }
     if restart {
         progress("正在启动 WorkBuddy…");
