@@ -58,12 +58,15 @@ fn body(cid: &str, extra: bool) -> String {
         .join("\n")
         + "\n"
 }
-fn body_path(s: &Sandbox, cid: &str, dir: &Path) -> PathBuf {
-    let workspace = dir.to_string_lossy().replace('/', "-");
+fn body_path(s: &Sandbox, cid: &str, _dir: &Path) -> PathBuf {
+    // Keep fixture workspace directories relative and short on every platform.
+    // A Windows temp root (drive + backslashes) is absolute; joining it below
+    // `projects/` would escape the sandbox and exceed MAX_PATH. Session ids are
+    // unique within each sandbox, so one fixed workspace directory is enough.
     let path = s
         .data()
         .join("projects")
-        .join(workspace)
+        .join("ws-a")
         .join(format!("{cid}.jsonl"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     path
