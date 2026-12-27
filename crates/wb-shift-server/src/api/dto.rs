@@ -88,6 +88,15 @@ pub(crate) struct AutomationSyncSetEnabledRequest {
     pub(crate) enabled: bool,
 }
 
+/// POST /api/local-project-share 的显式项目选择。字段对应 Tauri
+/// `save_local_project_share(enabled, projects)` 的两个参数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalProjectShareSaveRequest {
+    pub(crate) enabled: bool,
+    pub(crate) projects: Vec<String>,
+}
+
 /// 只带档位的请求体（`import-local`），body 可缺省。
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

@@ -222,6 +222,7 @@ const LOADED_LATER_ROWS: Record<string, string[]> = {
     "轮换日志",
   ],
   "settings-credential-permission": ["只读查询使用本机凭据", "写操作使用本机凭据", "本机客户端解密能力"],
+  "settings-local-project-share": ["切号时自动共享本地项目", "要共享的本地项目"],
 };
 
 describe("搜索索引与渲染文案一致（防漂移门禁）", () => {

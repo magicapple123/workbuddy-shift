@@ -612,6 +612,16 @@ fn is_unassigned_space_id(space_id: &str) -> bool {
 /// - 源 space 查不到（跨档库丢失 / 老库没有 spaces 表）或新建失败 → `Ok((None,
 ///   Some(SPACE_UNASSIGNED_NOTE)))`：如实写 NULL，但把原因带回复制报告——用户看到
 ///   「未归入任何项目」才知道为什么在「项目」里找不到副本。
+/// # 为什么允许 `too_many_arguments`（AGENTS 第 9 节四项）
+///
+/// 1. **理由**：自动共享需要把已验证的目标项目 id 随复制/恢复写回传下来；这是
+///    上游 7 个显式输入的追加项，和源/目标路径、源行、目标账号一起决定归属。
+/// 2. **影响**：若漏传或写错，目标行可能被按路径另建项目或落到错误项目；
+///    只有自动镜像路径提供该值，普通手工复制继续传 `None`。
+/// 3. **后续计划**：将路径、目标账号和显式空间收成 `SpaceMapTarget`，公开复制
+///    入口签名与现有行为保持不变。
+/// 4. **登记位置**：本注释与 `AGENTS.md` 第 9 节「已登记例外索引」。
+#[allow(clippy::too_many_arguments)]
 pub(in crate::modules::session) fn map_target_space_id(
     conn: &Connection,
     source_paths: &SessionPaths,
@@ -620,7 +630,32 @@ pub(in crate::modules::session) fn map_target_space_id(
     source_row: &[(String, rusqlite::types::Value)],
     target_uid: &str,
     cwd: &str,
+    target_space_id: Option<&str>,
 ) -> Result<(Option<String>, Option<&'static str>), String> {
+    // One existing parameter slot is required for the explicitly verified target
+    // project (project-sharing rollback/retry); all others are upstream inputs.
+    // A future signature change can group source/target paths and target inputs.
+    // Opt-in local-project mirror: target row already exists and was verified
+    // against the named account and root by the caller before copy locking.
+    if let Some(requested) = target_space_id {
+        let requested = requested.trim();
+        if requested.is_empty() {
+            return Err("自动共享缺少目标项目编号".to_string());
+        }
+        let bound: Option<String> = conn
+            .query_row(
+                "SELECT id FROM spaces WHERE id=?1 AND user_id=?2 AND transport='local' \
+                 AND status='active' AND COALESCE(deleted_at,-1)=-1",
+                rusqlite::params![requested, target_uid],
+                |r| r.get(0),
+            )
+            .ok();
+        if bound.as_deref() == Some(requested) {
+            return Ok((Some(requested.to_string()), None));
+        }
+        return Err("自动共享的目标项目不存在、已删除或不属于目标账号，未复制会话".to_string());
+    }
+
     let Some(space_id) = row_text(source_row, "space_id") else {
         return Ok((None, None));
     };

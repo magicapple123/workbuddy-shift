@@ -219,6 +219,7 @@ companion-core → companion-runtime → companion-desktop → src-tauri（仅�
 | 位置 | 一句话理由 |
 | --- | --- |
 | `crates/wb-shift-core/src/modules/session/copy/entry.rs` 的 `#[allow(clippy::too_many_arguments)]`（`session_copy_preview_at`） | 9 个参数是两个对外预览入口的公共输入，且刻意不收 `CopyContext`（预览必须把 `pending` / `rows` / 四个增强开关钉成固定值，交出去就会与执行口径分叉）。四件事在函数上方 doc 的「为什么这里允许 `too_many_arguments`」小节。 |
+| `crates/wb-shift-core/src/modules/session/copy/db_spaces.rs` 的 `#[allow(clippy::too_many_arguments)]`（`map_target_space_id`） | 自动镜像的精确目标项目 id 随上游 7 个输入一起参与归属/恢复；只有自动路径传 `Some`，手工复制保持 `None`。后续收成目标参数结构体。 |
 | `crates/wb-shift-core/src/modules/switch/execute.rs` 的 `#[allow(clippy::too_many_arguments)]`（`switch_account`） | 旧对外签名的逐字保留（8 个参数）；ISS-05 起只是转调 `switch_account_with_tasks(..., None)` 的薄包装。四件事在函数上方 doc 的同名小节。 |
 | `crates/wb-shift-core/src/modules/switch/execute.rs` 的 `#[allow(clippy::too_many_arguments)]`（`switch_account_with_tasks`） | ISS-05 加 `automation_task_ids: Option<&[String]>` 后 9 个参数；是一次切换请求的显式输入（含勾选定时任务），两个宿主按字段逐项透传。后续收成 `SwitchRequest` 结构体。四件事在函数上方 doc 的同名小节。 |
 | `crates/wb-shift-core/src/modules/session/copy/plan_execute.rs` 的 `#[allow(clippy::too_many_arguments)]`（`finish_copy_from_body`） | 8 个参数是一次复制写入的显式输入，刻意不收进 `CopyContext`；最贵的错法是把同类型的 `paths`（目标档）与 `source_paths`（来源档）写反——正文会写回源档。生产调用点只 1 处。四件事在函数上方 doc 的同名小节。 |

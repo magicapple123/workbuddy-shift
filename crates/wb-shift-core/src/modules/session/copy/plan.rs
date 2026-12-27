@@ -59,6 +59,29 @@ pub(in crate::modules::session) fn run_copy(
             )?);
         }
     }
+    run_copy_locked(
+        source,
+        target,
+        session_ids,
+        options,
+        migrate_ids,
+        is_app_running,
+        resolve_source_paths,
+    )
+}
+
+/// Internal reconciliation entry: caller holds the Ai edition-wide lock across
+/// the complete project/copy/catch-up transaction. Same checks and recovery as
+/// the public copy path; no second acquisition or alternate ownership rules.
+pub(in crate::modules::session) fn run_copy_locked(
+    source: &CopySide<'_>,
+    target: &CopySide<'_>,
+    session_ids: &[String],
+    options: CopyOptions,
+    migrate_ids: &[String],
+    is_app_running: impl Fn(WbVariant) -> bool,
+    resolve_source_paths: impl Fn(WbVariant) -> SessionPaths,
+) -> Result<Value, String> {
     // 复查：锁前未运行、拿锁后目标账号被登录进 App 的情况在这里被拦住，不写入任何产物。
     if app_running_blocks_target_write(target.paths, target.variant, &target.uid, &is_app_running) {
         return Err(SESSION_COPY_APP_RUNNING.to_string());
@@ -85,6 +108,9 @@ pub(in crate::modules::session) fn run_copy(
         target_uid: &target.uid,
         target_account_id: target.account_id.clone(),
         pending: &pending,
+        target_space_id: options.target_space_id.clone(),
+        mirror_only: options.mirror_only,
+        selected_mirror_root: options.selected_mirror_root.clone(),
         ignore_aux: options.ignore_aux,
         // R6-08：账本搬运开关原样下传（默认 false → 副本不带来源历史消耗）。
         copy_usage: options.copy_usage,
@@ -343,6 +369,12 @@ pub(in crate::modules::session) struct CopyContext<'a> {
     pub(in crate::modules::session) target_uid: &'a str,
     pub(in crate::modules::session) target_account_id: Option<String>,
     pub(in crate::modules::session) pending: &'a [Operation],
+    /// Explicit local-project destination, if this is a verified auto-mirror copy.
+    pub(in crate::modules::session) target_space_id: Option<String>,
+    /// Automatic project mirror: only claim content already in the exact target project.
+    pub(in crate::modules::session) mirror_only: bool,
+    /// Selected local project root for automatic-mirror scope checks.
+    pub(in crate::modules::session) selected_mirror_root: String,
     /// 用户显式忽略账本（用量 + 中断记录）：本次新建的操作记录带 `auxSkipped`。
     pub(in crate::modules::session) ignore_aux: bool,
     /// R6-08：是否把来源账号的 `session_usage` 搬到副本（默认 `false` = 不搬）。

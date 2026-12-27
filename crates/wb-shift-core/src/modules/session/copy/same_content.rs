@@ -111,6 +111,41 @@ fn read_rows(paths: &SessionPaths, uid: &str) -> Vec<SessionRow> {
         .collect()
 }
 
+/// Only claim an unlinked copy already in the selected local project.
+/// Manual copies keep their existing account-wide candidate behavior.
+fn mirror_candidate_in_project(context: &CopyContext, candidate_id: &str) -> bool {
+    let Some(space_id) = context.target_space_id.as_deref() else {
+        return false;
+    };
+    let Some(conn) = open_db(&context.paths.workbuddy_db(), true) else {
+        return false;
+    };
+    if !column_exists(&conn, "sessions", "space_id") {
+        return false;
+    }
+    let deleted = if column_exists(&conn, "sessions", "deleted_at") {
+        " AND deleted_at IS NULL"
+    } else {
+        ""
+    };
+    let playground = if column_exists(&conn, "sessions", "is_playground") {
+        " AND COALESCE(is_playground,0)=0"
+    } else {
+        ""
+    };
+    let sql =
+        format!("SELECT space_id FROM sessions WHERE id=?1 AND user_id=?2{deleted}{playground}");
+    conn.query_row(
+        &sql,
+        rusqlite::params![candidate_id, context.target_uid],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+    .as_deref()
+        == Some(space_id)
+}
+
 /// 目标账号里与源会话内容完全相同、且尚未参与任何关联组的既有会话。
 ///
 /// 返回候选的会话 id 与它的正文快照（快照用作配对基线，避免为写基线再读一次正文）。
@@ -140,6 +175,9 @@ pub(in crate::modules::session) fn find_same_content_session(
     // 候选先按标题 + 目录 + 未被别的组占用过滤，通常只剩个位数：不为整账号所有会话读正文。
     let candidates = context.rows.rows(context.paths, context.target_uid);
     for candidate in &candidates {
+        if context.mirror_only && !mirror_candidate_in_project(context, &candidate.0) {
+            continue;
+        }
         let (candidate_id, candidate_title, candidate_cwd) = (
             candidate.0.as_str(),
             candidate.1.as_str(),
@@ -203,6 +241,7 @@ pub(in crate::modules::session) fn link_existing_member(
         operation_id: String::new(),
         kind: OPERATION_KIND_COPY.to_string(),
         variant: context.variant,
+        target_space_id: None,
         // 跨档时源成员记源档，跨档组的身份基础才不会记错。
         source_variant: (context.source_variant != context.variant)
             .then_some(context.source_variant),

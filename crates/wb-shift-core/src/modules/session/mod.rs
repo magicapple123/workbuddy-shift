@@ -94,6 +94,87 @@ pub(crate) use query::LiveSessionRows;
 pub(crate) use recovery::recover_pending_session_operations;
 pub use run::sync_sessions_cross;
 pub(crate) use run::sync_sessions_for_switch;
+
+/// Test-only path-injected copies for sandbox reconciliation tests. No live
+/// WorkBuddy process or real account directory is touched.
+/// Internal automatic-mirror entry points: project_share holds the Ai session
+/// operations lock for its whole transaction. No second lock is acquired.
+/// Tests use the same path with only the sandbox data root.
+pub(crate) fn copy_sessions_mirror_held_lock(
+    source: &Value,
+    target: &Value,
+    ids: &[String],
+    options: CopyOptions,
+) -> Result<Value, String> {
+    let (source_paths, target_paths) = (
+        SessionPaths::for_variant(account::variant_of(source)),
+        SessionPaths::for_variant(account::variant_of(target)),
+    );
+    let src = copy::CopySide {
+        paths: &source_paths,
+        variant: account::variant_of(source),
+        uid: account::get_str(source, "uid").unwrap_or_default(),
+        account_id: None,
+    };
+    let dst = copy::CopySide {
+        paths: &target_paths,
+        variant: account::variant_of(target),
+        uid: account::get_str(target, "uid").unwrap_or_default(),
+        account_id: None,
+    };
+    copy::copy_sessions_mirror_locked(src, dst, ids, options)
+}
+
+pub(crate) fn sync_sessions_mirror_held_lock(
+    source: &Value,
+    target: &Value,
+    selections: &[SyncSelection],
+) -> Result<Value, String> {
+    let (source_paths, target_paths) = (
+        SessionPaths::for_variant(account::variant_of(source)),
+        SessionPaths::for_variant(account::variant_of(target)),
+    );
+    let src = copy::CopySide {
+        paths: &source_paths,
+        variant: account::variant_of(source),
+        uid: account::get_str(source, "uid").unwrap_or_default(),
+        account_id: None,
+    };
+    let dst = copy::CopySide {
+        paths: &target_paths,
+        variant: account::variant_of(target),
+        uid: account::get_str(target, "uid").unwrap_or_default(),
+        account_id: None,
+    };
+    run::sync_sessions_mirror_locked(&src, &dst, selections)
+}
+
+/// Read-only automatic-mirror scope check: the active member must belong to
+/// a local project card for this saved account whose primary root matches.
+pub(crate) fn mirror_session_in_local_project(
+    uid: &str,
+    session_id: &str,
+    root: &str,
+) -> Result<bool, String> {
+    let paths = SessionPaths::for_variant(WbVariant::Ai);
+    let conn = open_db(&paths.workbuddy_db(), true)
+        .ok_or_else(|| "无法读取本地项目会话归属".to_string())?;
+    let bound_root: Option<String> = conn.query_row(
+        "SELECT p.primary_folder_path FROM sessions s JOIN spaces p ON p.id=s.space_id AND p.user_id=s.user_id \
+         WHERE s.id=?1 AND s.user_id=?2 AND s.transport='local' AND s.deleted_at IS NULL AND COALESCE(s.is_playground,0)=0 \
+         AND p.transport='local' AND p.status='active' AND COALESCE(p.deleted_at,-1)=-1",
+        rusqlite::params![session_id, uid], |r| r.get::<_, Option<String>>(0),
+    ).ok().flatten();
+    Ok(bound_root.is_some_and(|p| {
+        crate::modules::project_share::root_key(&p) == crate::modules::project_share::root_key(root)
+    }))
+}
+
+#[cfg(test)]
+pub(crate) fn find_project_jsonl_for_mirror_test(id: &str) -> Option<std::path::PathBuf> {
+    find_project_jsonl(&SessionPaths::for_variant(WbVariant::Ai), id)
+}
+
 // 同步报告 `needsRecovery` 的细分取值：聚合层（`session_groups::sync::carry_recovery_kind`）
 // 只需要认「blocking 优先」，所以这里只导出 `blocking` 一个（`retryable` 由判定处自己用）。
 // 判定仍只在 `run::recovery_report_fields` 定义一次，聚合层不重算。

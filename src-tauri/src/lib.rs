@@ -527,6 +527,9 @@ pub fn run() {
             commands::save_credential_config,
             // T08/T09/T10：续期主机 / 只读副机与每账号凭据所有权（CONTRACT-V2-FROZEN 第 4 节）。
             // 命令名 = ROUTES key = HTTP 路径三处逐字一致；全部 async + spawn_blocking。
+            commands::get_local_project_share,
+            commands::list_local_project_share_candidates,
+            commands::save_local_project_share,
             commands::get_renewal_policy,
             commands::save_renewal_policy,
             commands::get_renewal_ownership,

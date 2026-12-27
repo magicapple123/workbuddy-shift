@@ -828,6 +828,7 @@ fn recovery_abandons_prepared_operation_when_source_is_gone() {
             operation_id: "op-gone".to_string(),
             kind: "copy".to_string(),
             variant: WbVariant::Cn,
+            target_space_id: None,
             source_variant: None,
             group_id: "g-gone".to_string(),
             source: OperationMember {
@@ -1130,6 +1131,7 @@ fn insert_session_copy_duplicates_row_with_target_uid() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     assert_eq!(
@@ -1171,6 +1173,7 @@ fn insert_session_copy_reports_missing_source_and_db() {
             copy_usage: false,
             copy_interruptions: true,
             body_latest_at: None,
+            target_space_id: None,
         })
         .unwrap(),
         DbCopyOutcome::SourceRowMissing,
@@ -1190,6 +1193,7 @@ fn insert_session_copy_reports_missing_source_and_db() {
             copy_usage: false,
             copy_interruptions: true,
             body_latest_at: None,
+            target_space_id: None,
         })
         .unwrap(),
         DbCopyOutcome::NoDb
@@ -1457,6 +1461,7 @@ fn insert_session_copy_normalizes_running_row_status() {
                 copy_usage: false,
                 copy_interruptions: true,
                 body_latest_at: None,
+                target_space_id: None,
             })
             .unwrap(),
             // R6-08 起默认不搬历史消耗，因此每次复制都会带这条诊断（只影响「共消耗」展示）。
@@ -1551,6 +1556,7 @@ fn insert_session_copy_without_status_column_still_works() {
             copy_usage: false,
             copy_interruptions: true,
             body_latest_at: None,
+            target_space_id: None,
         })
         .unwrap(),
         // R6-08 起默认不搬历史消耗，因此带这条诊断（与「目标库不支持账本」是两回事）。
@@ -1689,6 +1695,7 @@ fn copy_remaps_space_id_to_target_account_space() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     assert_eq!(
@@ -1749,6 +1756,7 @@ fn copy_creates_space_for_target_when_missing() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     assert_eq!(
@@ -1854,6 +1862,7 @@ fn copy_passes_source_space_pinned_to_new_space() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
 
@@ -1944,6 +1953,7 @@ fn copy_keeps_null_space_id_without_creating_space() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     assert_eq!(
@@ -1998,6 +2008,7 @@ fn copy_rejection_leaves_no_orphan_space() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap_err();
     assert!(error.contains("Claw"), "{error}");
@@ -2052,6 +2063,7 @@ fn copy_insert_failure_rolls_back_new_space() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap_err();
     assert!(error.contains("会话记录保存失败"), "{error}");
@@ -2100,6 +2112,7 @@ fn copy_new_space_inherits_create_folder_path() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     let (space_id, _) = space_of(&env, "new-1");
@@ -2145,6 +2158,7 @@ fn copy_new_space_inherits_create_folder_path() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     let (space_id, _) = space_of(&env2, "new-1");
@@ -2438,6 +2452,7 @@ fn zero_usage_row_never_overwrites_client_written_values() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
 
@@ -2639,6 +2654,7 @@ fn copy_reports_aux_note_when_target_lacks_ledger_tables() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     assert!(
@@ -2682,6 +2698,7 @@ fn aux_write_failure_rolls_back_the_session_row() {
         copy_usage: true,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap_err();
     assert!(
@@ -2766,6 +2783,7 @@ fn aux_replay_is_idempotent() {
         copy_usage: true,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     // 模拟恢复重放：会话行先被清掉，再按同一目标 id 补写一次。
@@ -2785,6 +2803,7 @@ fn aux_replay_is_idempotent() {
         copy_usage: true,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
 
@@ -3741,6 +3760,7 @@ fn copy_into_legacy_db_without_activity_column_still_works() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     assert!(
@@ -3834,6 +3854,7 @@ fn copy_recovery_backfills_activity_from_restored_body() {
             operation_id: "op-copy-activity".to_string(),
             kind: "copy".to_string(),
             variant: WbVariant::Cn,
+            target_space_id: None,
             source_variant: None,
             group_id: "g-copy-activity".to_string(),
             source: OperationMember {
@@ -4008,6 +4029,7 @@ fn copy_does_not_inherit_buddy_snapshot_columns() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     assert!(
@@ -4079,6 +4101,7 @@ fn copy_without_snapshot_columns_behaves_as_before() {
         copy_usage: false,
         copy_interruptions: true,
         body_latest_at: None,
+        target_space_id: None,
     })
     .unwrap();
     assert!(matches!(outcome, DbCopyOutcome::Inserted { .. }));

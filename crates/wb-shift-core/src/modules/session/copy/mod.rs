@@ -59,7 +59,7 @@ pub(in crate::modules::session) use same_content::{
 pub(in crate::modules::session) use entry::{
     copy_sessions_cross_at_with_options, copy_sessions_cross_at_with_options_and_migrate,
     copy_sessions_for_switch_at_with_options, copy_sessions_for_switch_at_with_options_and_migrate,
-    session_copy_preview_at, CopySide,
+    copy_sessions_mirror_locked, session_copy_preview_at, CopySide,
 };
 // 会话行索引：迁移 / 预览单测要直接构造 `CopyContext`（生产路径由 `run_copy` 自己建）。
 // `cfg(test)` 门控而不是 `allow(unused_imports)`：lib 构建里它确实没有调用方，

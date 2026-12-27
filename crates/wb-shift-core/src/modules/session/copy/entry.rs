@@ -7,13 +7,13 @@
 //! （全 `false`）执行；带开关的调用走 `*_opts`，避免给公开入口加第二个布尔参数后
 //! 每处调用都要重新数参数。
 
-use super::plan::{ensure_session_copy_supported, run_copy};
+use super::plan::{ensure_session_copy_supported, run_copy, run_copy_locked};
 use super::*;
 
 /// 一次复制请求的附加开关（与 `sessionIds` 一样按操作传入，不做持久化配置）。
 ///
 /// 几个开关都只影响**增强数据**：忽略账本仍会写正文与 DB，复制工作记忆失败只落报告字段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyOptions {
     /// 显式忽略会话账本（用量 + 中断记录）：只由「仍然复制」按钮传 `true`。
     ///
@@ -44,6 +44,13 @@ pub struct CopyOptions {
     /// 才由调用方传 `true`。core 不读环境变量决定用户行为；环境变量只留给 CLI / 测试等价
     /// 开关，由宿主层解析后回传本参数。
     pub confirm_large_sessions: bool,
+    /// Explicit target project for an opt-in local project mirror. Not exposed as
+    /// UI copy option; preserves local project ownership without name guesses.
+    pub(crate) target_space_id: Option<String>,
+    /// Internal automatic mirror: only reuse/claim sessions inside the selected project.
+    pub(crate) mirror_only: bool,
+    /// Selected local project root for automatic-mirror scope checks.
+    pub(crate) selected_mirror_root: String,
 }
 
 impl Default for CopyOptions {
@@ -67,6 +74,9 @@ impl CopyOptions {
             drop_damaged_lines: false,
             // 默认不确认：大文件必须先在确认框勾选继续，不能作为默认行为。
             confirm_large_sessions: false,
+            mirror_only: false,
+            selected_mirror_root: String::new(),
+            target_space_id: None,
         }
     }
 
@@ -97,6 +107,20 @@ impl CopyOptions {
     /// 显式标记「≥1GB 大文件已经用户在确认框勾选继续」（默认 `false`）。
     pub fn with_confirm_large_sessions(mut self, confirmed: bool) -> Self {
         self.confirm_large_sessions = confirmed;
+        self
+    }
+
+    /// Internal caller has already verified this exact target project belongs to
+    /// the addressed account and shares the selected root.
+    pub(crate) fn with_target_space_id(mut self, id: String) -> Self {
+        self.target_space_id = Some(id);
+        self
+    }
+
+    /// Scope automatic reuse checks to the user's selected local project.
+    pub(crate) fn with_mirror_root(mut self, root: String) -> Self {
+        self.mirror_only = true;
+        self.selected_mirror_root = root;
         self
     }
 }
@@ -306,6 +330,48 @@ pub(in crate::modules::session) fn copy_sessions_cross_at_with_options(
         &[],
         is_app_running,
         resolve_source_paths,
+    )
+}
+
+/// Internal automatic-mirror call: the project-share transaction owns the Ai
+/// edition lock across all project-card writes and every copy. Validate layout
+/// and identity here, then reuse the same copy implementation without re-locking.
+pub(in crate::modules::session) fn copy_sessions_mirror_locked(
+    source: CopySide<'_>,
+    target: CopySide<'_>,
+    session_ids: &[String],
+    options: CopyOptions,
+) -> Result<Value, String> {
+    if source.variant != WbVariant::Ai || target.variant != WbVariant::Ai {
+        return Err("本地项目自动共享目前仅支持国际版".to_string());
+    }
+    ensure_session_copy_supported(source.paths, source.variant)?;
+    ensure_session_copy_supported(target.paths, target.variant)?;
+    if source.uid.is_empty() || target.uid.is_empty() || source.uid == target.uid {
+        return Err("自动共享的源账号或目标账号无效，未复制".to_string());
+    }
+    if options.target_space_id.is_none()
+        || options.ignore_aux
+        || options.copy_memory
+        || options.drop_damaged_lines
+    {
+        return Err("自动共享不允许跳过坏行、迁移记忆或忽略账本".to_string());
+    }
+    if options.selected_mirror_root.trim().is_empty() {
+        return Err("自动共享缺少所选项目根目录，未复制".to_string());
+    }
+    let options = CopyOptions {
+        mirror_only: true,
+        ..options
+    };
+    run_copy_locked(
+        &source,
+        &target,
+        session_ids,
+        options,
+        &[],
+        |_| false,
+        SessionPaths::for_variant,
     )
 }
 
@@ -605,6 +671,9 @@ pub(in crate::modules::session) fn session_copy_preview_at(
         target_uid,
         target_account_id,
         pending,
+        target_space_id: None,
+        mirror_only: false,
+        selected_mirror_root: String::new(),
         // 预览不涉及任何增强数据开关：账本/工作记忆/坏行策略都不改变"复用还是新增"。
         ignore_aux: false,
         copy_usage: false,
