@@ -38,6 +38,7 @@ fn operation(id: &str, phase: OpPhase, error: Option<&str>, created_at: i64) -> 
         operation_id: id.to_string(),
         kind: "sync".to_string(),
         variant: WbVariant::Cn,
+        target_space_id: None,
         source_variant: None,
         group_id: "g-1".to_string(),
         source: OperationMember {

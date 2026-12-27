@@ -13,6 +13,7 @@ import { ClientPathsCard } from "./client-paths-card";
 import { CredentialContent } from "./credential-card";
 import { DiagnosticsContent } from "./diagnostics-card";
 import { KeepaliveCard } from "./keepalive-card";
+import { LocalProjectShareCard } from "./local-project-share-card";
 import { LegacyImportContent } from "./legacy-import-card";
 import { PendingWritesContent } from "./pending-writes-card";
 import { ErrorLogContent } from "./error-log-card";
@@ -115,6 +116,7 @@ export default function SettingsPage() {
         />
       ),
       "settings-automation-sync": () => <AutomationSyncCard />,
+      "settings-local-project-share": () => <LocalProjectShareCard />,
       // 凭据与权限合并：两者都在回答「能不能读到（并解密）账号数据」。
       "settings-credential-permission": () => (
         <SettingsMergedCard

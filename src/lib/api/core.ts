@@ -57,6 +57,9 @@ type Route = { method: "GET" | "POST"; path: string };
 /** Tauri command → HTTP 路由映射（webui 模式）。 */
 const ROUTES: Record<string, Route> = {
   get_status: { method: "GET", path: "/api/status" },
+  get_local_project_share: { method: "GET", path: "/api/local-project-share" },
+  list_local_project_share_candidates: { method: "GET", path: "/api/local-project-share/candidates" },
+  save_local_project_share: { method: "POST", path: "/api/local-project-share" },
   get_accounts: { method: "GET", path: "/api/accounts" },
   get_codebuddy_cli_status: { method: "GET", path: "/api/codebuddy-cli/status" },
   open_client: { method: "POST", path: "/api/clients/open" },

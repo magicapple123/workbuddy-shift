@@ -25,3 +25,4 @@ export * from "./failure";
 export * from "./shift-error";
 export * from "./legacy-import";
 export * from "./renewal";
+export * from "./local-project-share";

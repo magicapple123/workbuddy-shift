@@ -427,6 +427,7 @@ pub(super) fn recover_copy_operation(
                 copy_usage: false,
                 copy_interruptions: !operation.aux_skipped,
                 body_latest_at,
+                target_space_id: operation.target_space_id.as_deref(),
             }) {
                 Ok(DbCopyOutcome::Inserted { .. }) => {}
                 Ok(outcome) => {

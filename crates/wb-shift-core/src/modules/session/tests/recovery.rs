@@ -1425,6 +1425,7 @@ fn sync_refuses_to_write_while_previous_operation_is_unfinished() {
             operation_id: "op-sync-pending".to_string(),
             kind: OPERATION_KIND_SYNC.to_string(),
             variant: WbVariant::Cn,
+            target_space_id: None,
             source_variant: None,
             group_id: group_id.clone(),
             source: OperationMember {
@@ -1485,6 +1486,7 @@ fn sync_recovery_stops_without_usable_backup() {
             operation_id: "op-sync-no-backup".to_string(),
             kind: OPERATION_KIND_SYNC.to_string(),
             variant: WbVariant::Cn,
+            target_space_id: None,
             source_variant: None,
             group_id,
             source: OperationMember {

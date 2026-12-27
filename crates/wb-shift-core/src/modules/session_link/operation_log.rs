@@ -30,6 +30,10 @@ pub struct Operation {
     /// 恢复时据此解析源档数据根（正文与源行读取），旧记录一律按同档处理。
     #[serde(default)]
     pub source_variant: Option<WbVariant>,
+    /// Exact target project for an automatic local-project copy; None preserves
+    /// the upstream name/path mapping for all existing callers and old records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_space_id: Option<String>,
     /// 目标组 id：新建组时在写入前预分配，恢复时复用同一个组。
     pub group_id: String,
     pub source: OperationMember,

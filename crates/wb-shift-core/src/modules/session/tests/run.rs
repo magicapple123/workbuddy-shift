@@ -471,6 +471,7 @@ fn cross_recovery_reads_source_from_operation_variant() {
             operation_id: "op-cross".to_string(),
             kind: "copy".to_string(),
             variant: WbVariant::Ai,
+            target_space_id: None,
             source_variant: Some(WbVariant::Cn),
             group_id: "g-cross".to_string(),
             source: OperationMember {
@@ -1214,6 +1215,7 @@ fn sync_reports_retryable_recovery_count_separately_from_needs_recovery() {
             operation_id: "op-migrate-retryable".to_string(),
             kind: "migrate".to_string(),
             variant: WbVariant::Cn,
+            target_space_id: None,
             source_variant: None,
             group_id: "g-migrate".to_string(),
             source: OperationMember {

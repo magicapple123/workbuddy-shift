@@ -59,6 +59,57 @@ impl Drop for OperationMarker {
         }
     }
 }
+/// Automatic mirror may only reuse or claim a copy already inside its exact
+/// target local project. Manual copy keeps the existing cross-project reuse.
+fn target_member_in_mirror_project(
+    context: &CopyContext,
+    session_id: &str,
+    space_id: &str,
+) -> Result<bool, String> {
+    let Some(conn) = open_db(&context.paths.workbuddy_db(), true) else {
+        return Err("无法核验已有副本的项目归属，未自动复用".to_string());
+    };
+    if !column_exists(&conn, "sessions", "space_id") || !column_exists(&conn, "spaces", "id") {
+        return Ok(false);
+    }
+    let target_root = conn
+        .query_row(
+            "SELECT primary_folder_path FROM spaces WHERE id=?1 AND user_id=?2 AND transport='local' AND status='active' AND COALESCE(deleted_at,-1)=-1",
+            rusqlite::params![space_id, context.target_uid],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten();
+    if !target_root.is_some_and(|p| {
+        crate::modules::project_share::root_key(&p)
+            == crate::modules::project_share::root_key(&context.selected_mirror_root)
+    }) {
+        return Ok(false);
+    }
+    let deleted = if column_exists(&conn, "sessions", "deleted_at") {
+        " AND deleted_at IS NULL"
+    } else {
+        ""
+    };
+    let playground = if column_exists(&conn, "sessions", "is_playground") {
+        " AND COALESCE(is_playground,0)=0"
+    } else {
+        ""
+    };
+    let sql =
+        format!("SELECT space_id FROM sessions WHERE id=?1 AND user_id=?2{deleted}{playground}");
+    Ok(conn
+        .query_row(
+            &sql,
+            rusqlite::params![session_id, context.target_uid],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(space_id))
+}
+
 /// 复制单个会话：预分配 UUID → 持久化操作 → 正文 → 数据库 → 映射 → 关联/基线。
 ///
 /// `confirm_large_sessions` 来自请求参数（缺省 `false` 保持旧行为）：≥1GB 未确认时
@@ -154,6 +205,21 @@ pub(in crate::modules::session) fn copy_one_session(
 
     let resolution = resolve_target(context, cid)?;
     if let Some(session_id) = resolution.existing_link {
+        if context.mirror_only {
+            let Some(space_id) = context.target_space_id.as_deref() else {
+                return Err("自动共享缺少目标项目，不能复用已有副本".to_string());
+            };
+            if !target_member_in_mirror_project(context, &session_id, space_id)? {
+                // The user moved/replaced this linked copy into a project outside
+                // the opt-in selection. Preserve that choice: do not move it,
+                // write to it, or create a second copy that claims the same pair.
+                return Ok(CopyOutcome::AlreadyLinked {
+                    session_id,
+                    group_id: resolution.group_id.unwrap_or_default(),
+                    claim: ClaimSource::Existing,
+                });
+            }
+        }
         // 关联主表里本来就有这一对：本次没有任何改动（`ClaimSource::Existing`）。
         return Ok(CopyOutcome::AlreadyLinked {
             session_id,
@@ -166,6 +232,14 @@ pub(in crate::modules::session) fn copy_one_session(
     // 于是每操作一次多一条同名会话。命中时只登记成员、不写副本，报告为「已关联」。
     if let Some((session_id, target_snapshot)) = find_same_content_session(context, cid, &snapshot)
     {
+        if context.mirror_only {
+            let Some(space_id) = context.target_space_id.as_deref() else {
+                return Err("自动共享缺少目标项目，不能认领已有会话".to_string());
+            };
+            if !target_member_in_mirror_project(context, &session_id, space_id)? {
+                return Err("发现所选项目之外的同内容会话，已停止自动共享以免误关联；请手动选择要关联的副本".to_string());
+            }
+        }
         let group_id = link_existing_member(
             context,
             cid,
@@ -214,6 +288,7 @@ pub(in crate::modules::session) fn copy_one_session(
         operation_id: lifecycle.operation_id.clone(),
         kind: OPERATION_KIND_COPY.to_string(),
         variant: context.variant,
+        target_space_id: context.target_space_id.clone(),
         // 同档复制写 None（与旧记录逐字兼容）；跨档复制显式记录源档，恢复时据此读源。
         source_variant: (context.source_variant != context.variant)
             .then_some(context.source_variant),
@@ -393,6 +468,7 @@ pub(in crate::modules::session) fn finish_copy_from_body(
         copy_usage,
         copy_interruptions,
         body_latest_at,
+        target_space_id: operation.target_space_id.as_deref(),
     })? {
         DbCopyOutcome::Inserted {
             aux_note,

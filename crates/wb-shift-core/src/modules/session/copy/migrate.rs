@@ -384,6 +384,7 @@ pub(in crate::modules::session) fn migrate_inner(
         operation_id: lifecycle.operation_id.clone(),
         kind: OPERATION_KIND_MIGRATE.to_string(),
         variant: context.variant,
+        target_space_id: None,
         // 迁移只支持同档，`source_variant` 恒为 None（与旧记录逐字兼容）。
         source_variant: None,
         group_id: group_id.clone(),
@@ -482,6 +483,7 @@ fn reassign_session_row(
             &source_row,
             &operation.target.uid,
             &cwd,
+            None,
         )?
     } else {
         (None, None)

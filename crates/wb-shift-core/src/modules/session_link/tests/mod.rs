@@ -72,6 +72,7 @@ fn operation(id: &str, phase: OpPhase, target_uid: &str, target_session: &str) -
         operation_id: id.to_string(),
         kind: "copy".to_string(),
         variant: WbVariant::Cn,
+        target_space_id: None,
         source_variant: None,
         group_id: "g-1".to_string(),
         source: OperationMember {

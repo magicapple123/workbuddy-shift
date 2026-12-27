@@ -241,7 +241,9 @@ pub fn switch_account_with_tasks(
     let mut sync_report: Option<Value> = None;
     let mut archive_report: Option<Value> = None;
     let mut recovery_report: Option<Value> = None;
+    let mut local_share = false;
     if restart {
+        local_share = crate::modules::project_share::enabled(variant)?;
         progress("正在关闭 WorkBuddy…");
         close_workbuddy(variant, 20)?;
         // 关进程后先恢复未完成的会话写入：恢复成功或复制侧可安全延后重试的失败
@@ -439,6 +441,22 @@ pub fn switch_account_with_tasks(
         None
     };
 
+    // Opt-in local project mirror (WorkBuddy AI): only after the client closed
+    // and built-in recover/copy/sync completed, before any credential changes.
+    // Any write or verification failure relaunches the old account; conflict
+    // warnings are non-fatal and never authorize overwriting a copy.
+    let mut project_share_report: Option<Value> = None;
+    if local_share {
+        progress("正在同步本地项目…");
+        match crate::modules::project_share::run_after_close(variant) {
+            Ok(report) => project_share_report = Some(report),
+            Err(error) => {
+                relaunch_on_block(variant);
+                return Err(error);
+            }
+        }
+    }
+
     progress("正在写入认证文件…");
     // 覆盖 live 之前先取证：当前 live 账号的明文凭据若可读且更新，先 adopt 回账号库
     // （不发刷新请求、不取 credentials.lock）。这样“切走”不会在库里留下上一代 RT；
@@ -591,6 +609,9 @@ pub fn switch_account_with_tasks(
     result["settingsSync"] = settings_report;
     if let Some(a) = automation_report {
         result["automationSync"] = a;
+    }
+    if let Some(local) = project_share_report {
+        result["localProjectShare"] = local;
     }
     Ok(result)
 }

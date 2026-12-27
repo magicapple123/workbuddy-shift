@@ -333,6 +333,8 @@ pub(in crate::modules::session) struct CopyRowInput<'a> {
     pub copy_interruptions: bool,
     /// 本次实际写入的那份正文的最新记录时间戳（算 `last_activity_at` 用）。
     pub body_latest_at: Option<i64>,
+    /// Exact target project persisted by an opt-in automatic local mirror.
+    pub target_space_id: Option<&'a str>,
 }
 
 /// 在 workbuddy.db 中把源会话行复制为新 id（动态列，覆盖 id/user_id/时间戳）。
@@ -385,6 +387,7 @@ pub(in crate::modules::session) fn insert_session_copy(
         copy_usage,
         copy_interruptions,
         body_latest_at,
+        target_space_id,
     } = input;
     let dst_db = target_paths.workbuddy_db();
     if !dst_db.is_file() {
@@ -451,6 +454,7 @@ pub(in crate::modules::session) fn insert_session_copy(
             &source_row,
             target_uid,
             &cwd,
+            target_space_id,
         )?
     } else {
         (None, None)

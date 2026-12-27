@@ -200,6 +200,14 @@ export const SETTINGS_SECTIONS: SettingsSectionSpec[] = [
     availability: "not-demo",
   },
   {
+    id: "settings-local-project-share",
+    title: "本地项目自动共享",
+    group: "account",
+    rows: ["切号时自动共享本地项目", "要共享的本地项目"],
+    keywords: ["本地项目", "项目共享", "项目同步", "国际版", "本地项目自动共享", "spaces"],
+    availability: "not-demo",
+  },
+  {
     // 合并卡：「只读/写解密开关」与「认证文件路径 + 权限检测」都在回答同一个问题
     // ——**能不能读到（并解密）账号数据**。此前它们分散在「账号与同步」和「数据与日志」
     // 两组里，排查「切号后读不到积分」时要跨组翻（2026-12-01 用户反馈分类杂乱）。

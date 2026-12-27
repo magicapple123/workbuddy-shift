@@ -275,6 +275,71 @@ pub(super) fn sync_sessions_cross_at(
     is_app_running: impl Fn(WbVariant) -> bool,
     resolve_source_paths: impl Fn(WbVariant) -> SessionPaths,
 ) -> Result<Value, String> {
+    if selections.is_empty() {
+        return Ok(json!({ "synced": [], "skipped": [], "errors": [] }));
+    }
+    // 双档操作锁：获取顺序固定为枚举序（Cn → Ai），任何代码路径不得反序（design §2.5）。
+    let mut _ops_locks = Vec::new();
+    for lock_variant in WbVariant::ALL {
+        if lock_variant == source.variant {
+            _ops_locks.push(session_link::try_acquire_variant_ops_lock(
+                source.paths,
+                lock_variant,
+            )?);
+        } else if lock_variant == target.variant {
+            _ops_locks.push(session_link::try_acquire_variant_ops_lock(
+                target.paths,
+                lock_variant,
+            )?);
+        }
+    }
+    sync_sessions_cross_locked(
+        source,
+        target,
+        selections,
+        confirm_large_sessions,
+        is_app_running,
+        resolve_source_paths,
+    )
+}
+
+/// Automatic mirror catch-up: caller owns the Ai operations lock from its
+/// preview through every copy and catch-up write. Keep the same sync body.
+pub(super) fn sync_sessions_mirror_locked(
+    source: &CopySide<'_>,
+    target: &CopySide<'_>,
+    selections: &[SyncSelection],
+) -> Result<Value, String> {
+    if source.variant != WbVariant::Ai || target.variant != WbVariant::Ai {
+        return Err("本地项目自动共享目前仅支持国际版".to_string());
+    }
+    sync_sessions_cross_locked(
+        source,
+        target,
+        selections,
+        false,
+        |variant| {
+            if cfg!(test) {
+                false
+            } else {
+                crate::modules::process::is_workbuddy_running(variant)
+            }
+        },
+        SessionPaths::for_variant,
+    )
+}
+
+/// Internal reconciliation entry: caller holds the Ai edition-wide lock across
+/// preview validation and the entire catch-up transaction. Same checks as public
+/// sync; never acquired or called directly by host commands.
+pub(super) fn sync_sessions_cross_locked(
+    source: &CopySide<'_>,
+    target: &CopySide<'_>,
+    selections: &[SyncSelection],
+    confirm_large_sessions: bool,
+    is_app_running: impl Fn(WbVariant) -> bool,
+    resolve_source_paths: impl Fn(WbVariant) -> SessionPaths,
+) -> Result<Value, String> {
     // 同步写库后（含失败返回）清掉会话列表短缓存（A5）。
     let _invalidate = super::ListCacheInvalidator::new();
     let variant = target.variant;
@@ -315,21 +380,6 @@ pub(super) fn sync_sessions_cross_at(
         return Err("源账号与目标账号相同，无需同步会话".to_string());
     }
 
-    // 双档操作锁：获取顺序固定为枚举序（Cn → Ai），任何代码路径不得反序（design §2.5）。
-    let mut _ops_locks = Vec::new();
-    for lock_variant in WbVariant::ALL {
-        if lock_variant == source.variant {
-            _ops_locks.push(session_link::try_acquire_variant_ops_lock(
-                source.paths,
-                lock_variant,
-            )?);
-        } else if lock_variant == target.variant {
-            _ops_locks.push(session_link::try_acquire_variant_ops_lock(
-                target.paths,
-                lock_variant,
-            )?);
-        }
-    }
     // 复查：锁前未运行、拿锁后目标账号被登录进 App 的情况在这里被拦住，不写入任何产物。
     if app_running_blocks_target_write(target.paths, target.variant, &target.uid, &is_app_running) {
         return Err(SESSION_COPY_APP_RUNNING.to_string());

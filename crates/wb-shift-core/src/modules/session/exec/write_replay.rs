@@ -235,6 +235,7 @@ pub(in crate::modules::session) fn execute_sync_item(
         operation_id: lifecycle.operation_id.clone(),
         kind: OPERATION_KIND_SYNC.to_string(),
         variant: context.variant,
+        target_space_id: None,
         // 同档同步写 None（与旧记录逐字兼容）；跨档同步显式记录源档（审计与恢复依据）。
         source_variant: (context.source_variant != context.variant)
             .then_some(context.source_variant),

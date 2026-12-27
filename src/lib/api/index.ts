@@ -26,3 +26,4 @@ export * from "./settings";
 export * from "./notifications";
 export * from "./desktop";
 export * from "./renewal";
+export * from "./local-project-share";

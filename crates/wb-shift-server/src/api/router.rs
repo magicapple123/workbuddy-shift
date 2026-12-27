@@ -102,6 +102,14 @@ pub fn router(state: SharedState) -> Router {
             "/api/accounts/import-encrypted",
             post(api_import_accounts_encrypted),
         )
+        .route(
+            "/api/local-project-share",
+            get(api_local_project_share).post(api_save_local_project_share),
+        )
+        .route(
+            "/api/local-project-share/candidates",
+            get(api_local_project_share_candidates),
+        )
         .route("/api/switch", post(api_switch))
         .route("/api/switch/progress", get(api_switch_progress))
         // ISS-05：定时任务摘要与同步开关（对齐桌面命令 automation_tasks_summary /
