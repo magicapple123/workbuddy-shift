@@ -28,6 +28,7 @@
 //! 仍是 epoch 毫秒，不动契约。
 
 pub mod facts;
+mod mask;
 mod redact;
 mod report;
 
@@ -38,6 +39,7 @@ pub use self::facts::{
     DivergenceFacts, DivergenceRow, LinkFacts, ReloginState, SettingFact, StatsFacts, TokenKind,
     WorkBuddyFacts, MAX_DIVERGENCE_GROUPS, WAL_SIZE_THRESHOLD_BYTES,
 };
+pub use self::mask::MASK_ACCOUNT;
 pub use self::redact::{
     redact, redact_text, redact_with_user, Redacted, MASK_EMAIL, MASK_NUM, MASK_PATH, MASK_TOKEN,
     MASK_URL, MASK_USER, MASK_UUID,

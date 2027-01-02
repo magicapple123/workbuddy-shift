@@ -295,6 +295,45 @@ fn raw_log_lines_stay_visible_and_masked() {
     std::fs::remove_dir_all(&dir).expect("清理临时目录");
 }
 
+/// 账号展示名（昵称 / 备注 / 手机号）与带 `*` 的手机号片段不得随错误日志原样导出：
+/// 0.10.9 的「官方用量取数失败」日志写过 `account=<展示名>`，通用词法规则认不出中文昵称，
+/// 而 `138****1234` 会被 `*` 拆成两个短词绕过「长数字」阈值。
+#[test]
+fn error_log_account_display_names_and_masked_phones_are_redacted() {
+    let (dir, log) = temp_log("account-mask");
+    write_log(
+        &log,
+        &[
+            json!({
+                "ts": 1_700_000_000_000i64,
+                "kind": "backend",
+                "message": "官方用量取数失败",
+                "detail": "account=私有昵称 accountId=550e8400-e29b-41d4-a716-446655440000 variant=cn url=https://www.workbuddy.cn/x error=HTTP 401",
+            }),
+            json!({
+                "ts": 1_700_000_000_100i64,
+                "kind": "backend",
+                "message": "官方用量取数失败",
+                "detail": "account=138****1234 accountId=123456789 variant=cn url=https://www.workbuddy.cn/x error=HTTP 401",
+            }),
+        ],
+    );
+    let report = build_report(&input(), &base_sources(log, ReportFacts::default()));
+    for leak in [
+        "私有昵称",
+        "138****1234",
+        "550e8400-e29b-41d4-a716-446655440000",
+        "123456789",
+    ] {
+        assert!(!report.contains(leak), "诊断包泄漏了 {leak}：\n{report}");
+    }
+    assert!(
+        report.contains("account=<account>"),
+        "账号展示名应换成 <account> 占位符：\n{report}"
+    );
+    std::fs::remove_dir_all(&dir).expect("清理临时目录");
+}
+
 /// 日志窗口固定在最近 [`DEFAULT_LOG_LINES`] 条（更早的丢弃）。
 #[test]
 fn error_log_window_keeps_last_fifty_lines() {

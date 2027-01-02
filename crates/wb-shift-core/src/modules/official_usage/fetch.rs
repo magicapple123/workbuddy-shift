@@ -242,14 +242,19 @@ pub async fn collect_official_usage_with_window(
                 }));
             }
             Err(error) => {
-                // 失败必须可诊断（issue #225）：账号、接口 URL 与错误链一起落到
+                // 失败必须可诊断（issue #225）：账号序号、接口 URL 与错误链一起落到
                 // `~/.workbuddy-shift/error.log`，与更新器/限额 hook 共用同一出口。
                 // 页面只会显示「官方用量暂不可用」，具体原因在这里留证。
+                //
+                // 这里只写账号序号（与诊断报告 `[凭据健康]` 的 `#N` 对齐），**不写账号展示名**：
+                // 展示名可能是昵称/备注/手机号，会被诊断包当成日志原文导出，通用脱敏认不出
+                // 中文昵称与带 `*` 的手机号片段。
                 crate::modules::error_log::record(
                     "backend",
                     "官方用量取数失败",
                     &format!(
-                        "account={account_name} accountId={account_id} variant={} url={} error={error}",
+                        "account=#{} variant={} url={} error={error}",
+                        index + 1,
                         variant_of(account).as_str(),
                         official_usage_url_for(account),
                     ),

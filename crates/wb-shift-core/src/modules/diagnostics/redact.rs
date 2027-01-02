@@ -45,6 +45,10 @@
 //!
 //! # 顺序（敏感，改之前先看单测）
 //!
+//! 进入词法规则之前先由 [`super::mask`] 做结构化前置：`account=` / `nickname=` 等字段的值
+//! （含可带空格的中文昵称）与 `138****1234` 这类带 `*` 手机号片段先换成占位符，下面的顺序
+//! 只描述词法层内部：
+//!
 //! 逐「词」判定，**先认最具体的形态，最后才认数字**：
 //! URL → 盘符路径 → 邮箱 → UUID → JWT → Unix 路径 → 长令牌 → 长数字 → 行尾长数字 →
 //! 用户名。顺序反了会互相抢匹配：`550e8400-e29b-41d4-a716-446655440000` 若先走数字规则
@@ -97,6 +101,11 @@ struct TokenContext {
 ///
 /// 生产入口用 [`redact`]；单测用这个显式传用户名，避免依赖运行测试的机器。
 pub fn redact_with_user(text: &str, user: Option<&str>) -> Redacted {
+    // 先处理结构化的 `account=…` 一类字段与带掩码手机号，再走通用词法规则：
+    // 中文昵称、`138****1234` 这类词法规则认不出来的形态由前置一层兜住。
+    let (structured, structured_replacements) = super::mask::mask_sensitive_values(text);
+    let text = structured.as_str();
+
     let mut out = String::with_capacity(text.len());
     let mut replacements = 0usize;
     let mut token = String::new();
@@ -114,7 +123,7 @@ pub fn redact_with_user(text: &str, user: Option<&str>) -> Redacted {
 
     Redacted {
         text: out,
-        replacements,
+        replacements: structured_replacements + replacements,
     }
 }
 
