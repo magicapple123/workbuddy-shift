@@ -48,6 +48,7 @@ mod execute;
 mod ide_legacy_auth;
 mod ide_login;
 mod plan;
+mod precheck;
 mod vscode_ext_login;
 
 pub use client_login::prepare_workbuddy_login;

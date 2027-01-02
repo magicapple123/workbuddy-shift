@@ -377,4 +377,10 @@ export interface SwitchResult {
   sessionRecovery?: SessionRecoveryReport;
   /** 自动化定时任务的同步报告（开关关闭或未勾选重启时不返回）。 */
   automationSync?: AutomationSyncReport;
+  /**
+   * 切号前会话预检命中（仅 `WB_SHIFT_SWITCH_PRECHECK=warn` / 配置 `mode: "warn"` 时出现）：
+   * 目标账号的登录会话已被服务端移除（`session_revoked`），仍完成了切换，但官方客户端
+   * 启动后可能需要重新登录。正常切号不返回该字段（旧后端同样缺省）。
+   */
+  targetSession?: { state: "revoked"; reason?: string };
 }

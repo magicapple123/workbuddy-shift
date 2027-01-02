@@ -2764,7 +2764,7 @@ const SESSION_REVOKED_KIND: &str = "session_revoked";
 const SESSION_REVOKED_SUFFIX: &str = "（服务端确认会话已被移除）";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SessionProbeOutcome {
+pub(crate) enum SessionProbeOutcome {
     Revoked,
     NotRevoked,
     Inconclusive,
@@ -2783,40 +2783,50 @@ fn session_probe_memo() -> &'static Mutex<HashMap<String, SessionProbeMemo>> {
 }
 
 /// 单测注入：避免 `sessions/status` 探测打到真实网关；与 `REFRESH_URL_OVERRIDE` 分离。
+///
+/// 用按账号键区分的列表而不是单槽位：并发单测各自覆盖不同账号时不能互相冲掉对方的桩地址。
 #[cfg(test)]
-static SESSION_STATUS_URL_OVERRIDE: Mutex<Option<(String, String)>> = Mutex::new(None);
+static SESSION_STATUS_URL_OVERRIDE: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
-pub(crate) struct SessionStatusUrlOverrideForTest;
+pub(crate) struct SessionStatusUrlOverrideForTest {
+    key: String,
+}
 
 #[cfg(test)]
 impl SessionStatusUrlOverrideForTest {
     pub(crate) fn set(account_id: &str, url: String) -> Self {
-        *crate::modules::locks::recover(&SESSION_STATUS_URL_OVERRIDE) =
-            Some((account_id.to_string(), url));
-        Self
+        crate::modules::locks::recover(&SESSION_STATUS_URL_OVERRIDE)
+            .push((account_id.to_string(), url));
+        Self {
+            key: account_id.to_string(),
+        }
     }
 }
 
 #[cfg(test)]
 impl Drop for SessionStatusUrlOverrideForTest {
     fn drop(&mut self) {
-        crate::modules::locks::recover(&SESSION_STATUS_URL_OVERRIDE).take();
+        let mut guard = crate::modules::locks::recover(&SESSION_STATUS_URL_OVERRIDE);
+        if let Some(pos) = guard.iter().rposition(|(key, _)| key == &self.key) {
+            guard.remove(pos);
+        }
     }
 }
 
 #[cfg(test)]
 fn test_session_status_url_override(account: &Value) -> Option<String> {
     let guard = crate::modules::locks::recover(&SESSION_STATUS_URL_OVERRIDE);
-    let (key, url) = guard.as_ref()?;
-    let matched = key == "*"
-        || ["id", "uid"].iter().any(|field| {
-            account
-                .get(*field)
-                .and_then(Value::as_str)
-                .is_some_and(|value| value == key)
-        });
-    matched.then(|| url.clone())
+    guard.iter().rev().find_map(|(key, url)| {
+        let matched = key == "*"
+            || ["id", "uid"].iter().any(|field| {
+                account
+                    .get(*field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value == key)
+            });
+        matched.then(|| url.clone())
+    })
 }
 
 fn session_status_url(account: &Value) -> String {
@@ -2904,44 +2914,25 @@ fn record_session_probe(identity: &str, token_fp: &str, outcome: SessionProbeOut
     );
 }
 
-async fn probe_session_revoked(account: &Value) -> SessionProbeOutcome {
-    if std::env::var(SESSION_PROBE_KILL_SWITCH_ENV).is_ok_and(|value| value == "0") {
-        return SessionProbeOutcome::Inconclusive;
-    }
-    // 单测里凡是用本地 stub 替换了刷新 URL 的账号，若没显式提供 status 覆盖地址就跳过探测，
-    // 避免测试打到真实网关（生产不编译这段）。
-    #[cfg(test)]
-    if test_session_status_url_override(account).is_none() && test_url_override(account).is_some() {
-        return SessionProbeOutcome::Inconclusive;
-    }
-    let Some(token_fp) = session_probe_token_fp(account) else {
-        return SessionProbeOutcome::Inconclusive;
-    };
-    let Some(identity) = account_identity(account) else {
-        return SessionProbeOutcome::Inconclusive;
-    };
-    if let Some(outcome) = cached_session_probe(&identity, &token_fp) {
-        return outcome;
-    }
-    // 同账号单飞（复用刷新账号锁；此时刷新内层已释放 credentials.lock / 账号锁）。
-    let lock = account_refresh_mutex(&identity).await;
-    let _guard = lock.lock_owned().await;
-    if let Some(outcome) = cached_session_probe(&identity, &token_fp) {
-        return outcome;
-    }
+/// #180 的探测总闸：`WB_SHIFT_SESSION_STATUS_PROBE=0` 时全部返回不确定（不发请求）。
+pub(crate) fn session_probe_disabled_by_env() -> bool {
+    std::env::var(SESSION_PROBE_KILL_SWITCH_ENV).is_ok_and(|value| value == "0")
+}
+
+/// 只读 `GET /auth/sessions/status` 并归类结果（不持锁、不读写缓存）。
+async fn fetch_session_probe_outcome(account: &Value, timeout: Duration) -> SessionProbeOutcome {
     let Some(token) = account
         .get("access_token")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|token| !token.is_empty())
-        .map(str::to_string)
     else {
         return SessionProbeOutcome::Inconclusive;
     };
-    let headers = session_status_headers(account, &token);
+    let headers = session_status_headers(account, token);
     let url = session_status_url(account);
-    let outcome = match tokio::time::timeout(
-        SESSION_STATUS_TIMEOUT,
+    match tokio::time::timeout(
+        timeout,
         crate::modules::config::http_request_with_status_classified(
             &url,
             "GET",
@@ -2960,9 +2951,106 @@ async fn probe_session_revoked(account: &Value) -> SessionProbeOutcome {
             &response.body,
         ),
         Err(_) => SessionProbeOutcome::Inconclusive,
+    }
+}
+
+/// 探测主体：`wait_for_refresh_lock = true` 时等账号刷新锁（#180 刷新失败后的路径，保持原行为）；
+/// `false` 时刷新锁被占用立即放行（切号前预检不能因为别的刷新拖住切号）。
+async fn probe_session_revoked_impl(
+    account: &Value,
+    wait_for_refresh_lock: bool,
+    timeout: Duration,
+) -> SessionProbeOutcome {
+    if session_probe_disabled_by_env() {
+        return SessionProbeOutcome::Inconclusive;
+    }
+    // 单测里凡是用本地 stub 替换了刷新 URL 的账号，若没显式提供 status 覆盖地址就跳过探测，
+    // 避免测试打到真实网关（生产不编译这段）。
+    #[cfg(test)]
+    if test_session_status_url_override(account).is_none() && test_url_override(account).is_some() {
+        return SessionProbeOutcome::Inconclusive;
+    }
+    let Some(token_fp) = session_probe_token_fp(account) else {
+        return SessionProbeOutcome::Inconclusive;
+    };
+    let Some(identity) = account_identity(account) else {
+        return SessionProbeOutcome::Inconclusive;
+    };
+    if let Some(outcome) = cached_session_probe(&identity, &token_fp) {
+        return outcome;
+    }
+    let outcome = if wait_for_refresh_lock {
+        // 同账号单飞（复用刷新账号锁；此时刷新内层已释放 credentials.lock / 账号锁）。
+        let lock = account_refresh_mutex(&identity).await;
+        let _guard = lock.lock_owned().await;
+        if let Some(outcome) = cached_session_probe(&identity, &token_fp) {
+            return outcome;
+        }
+        fetch_session_probe_outcome(account, timeout).await
+    } else {
+        let lock = account_refresh_mutex(&identity).await;
+        // 其它流程正在刷新/探测这个账号：不等锁，直接按不确定放行。
+        let Ok(_guard) = lock.try_lock_owned() else {
+            return SessionProbeOutcome::Inconclusive;
+        };
+        if let Some(outcome) = cached_session_probe(&identity, &token_fp) {
+            return outcome;
+        }
+        fetch_session_probe_outcome(account, timeout).await
     };
     record_session_probe(&identity, &token_fp, outcome);
     outcome
+}
+
+async fn probe_session_revoked(account: &Value) -> SessionProbeOutcome {
+    probe_session_revoked_impl(account, true, SESSION_STATUS_TIMEOUT).await
+}
+
+/// 切号前预检的同步入口：只读探测目标账号是否已被服务端 `session_revoked`。
+///
+/// 切号入口是同步 `fn`（两个宿主都在 `spawn_blocking` 中调用），这里用一次性线程 +
+/// 独立 `current_thread` 运行时执行异步探测，主线程最多等 `budget + 250ms`。
+/// 结果与 #180 共享 30s 进程内缓存；任何超时 / 失败 / 缓存不命中一律返回 `Inconclusive`，
+/// **不写账号库、不触发刷新、不等待刷新锁**。
+pub(crate) fn probe_session_status_for_switch(
+    account: &Value,
+    budget: Duration,
+) -> SessionProbeOutcome {
+    if session_probe_disabled_by_env() {
+        return SessionProbeOutcome::Inconclusive;
+    }
+    let Some(token_fp) = session_probe_token_fp(account) else {
+        return SessionProbeOutcome::Inconclusive;
+    };
+    let Some(identity) = account_identity(account) else {
+        return SessionProbeOutcome::Inconclusive;
+    };
+    if let Some(outcome) = cached_session_probe(&identity, &token_fp) {
+        return outcome;
+    }
+    let account_for_thread = account.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("wb-shift-session-check".to_string())
+        .spawn(move || {
+            let outcome = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(probe_session_revoked_impl(
+                    &account_for_thread,
+                    false,
+                    budget,
+                )),
+                Err(_) => SessionProbeOutcome::Inconclusive,
+            };
+            let _ = tx.send(outcome);
+        });
+    if spawned.is_err() {
+        return SessionProbeOutcome::Inconclusive;
+    }
+    rx.recv_timeout(budget + Duration::from_millis(250))
+        .unwrap_or(SessionProbeOutcome::Inconclusive)
 }
 
 /// 纯内存写入细分标记（保留原有吊销前缀，只追加后缀）；已带标记则返回 false。
@@ -10128,5 +10216,106 @@ mod session_probe_tests {
             SessionProbeOutcome::Revoked
         );
         handle.await.unwrap();
+    }
+
+    #[test]
+    fn switch_probe_is_sync_read_only_and_reuses_cache() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+            let body = r#"{"code":1,"reason":"session_revoked"}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(reply.as_bytes());
+        });
+        let account = json!({
+            "id": "switch-probe-test-account",
+            "uid": "switch-probe-uid",
+            "variant": "cn",
+            "access_token": "AT-SWITCH",
+            "refresh_token": "RT-SWITCH",
+            "domain": "www.codebuddy.cn",
+        });
+        let _override = SessionStatusUrlOverrideForTest::set(
+            "switch-probe-test-account",
+            format!("http://{addr}/v2/plugin/auth/sessions/status"),
+        );
+        let outcome = probe_session_status_for_switch(&account, Duration::from_secs(2));
+        assert_eq!(outcome, SessionProbeOutcome::Revoked);
+        let request = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let lower = request.to_lowercase();
+        assert!(
+            request.starts_with("GET /v2/plugin/auth/sessions/status "),
+            "{request}"
+        );
+        assert!(
+            lower.contains("authorization: bearer at-switch"),
+            "{request}"
+        );
+        assert!(lower.contains("x-domain: www.codebuddy.cn"), "{request}");
+        assert!(
+            !request.contains("RT-SWITCH"),
+            "预检绝不能携带 refresh token"
+        );
+        // 30s 内同 token 命中缓存：不再发起第二次请求（stub 只接受一次连接）。
+        assert_eq!(
+            probe_session_status_for_switch(&account, Duration::from_secs(2)),
+            SessionProbeOutcome::Revoked
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn switch_probe_skips_envelope_or_missing_token() {
+        let envelope = json!({
+            "id": "switch-probe-envelope",
+            "uid": "switch-probe-envelope-uid",
+            "variant": "cn",
+            "access_token": {"$wbEncrypted": "ENVELOPE"},
+            "refresh_token": {"$wbEncrypted": "ENVELOPE"},
+        });
+        assert_eq!(
+            probe_session_status_for_switch(&envelope, Duration::from_millis(200)),
+            SessionProbeOutcome::Inconclusive
+        );
+        let missing = json!({
+            "id": "switch-probe-missing",
+            "uid": "switch-probe-missing-uid",
+            "variant": "cn",
+        });
+        assert_eq!(
+            probe_session_status_for_switch(&missing, Duration::from_millis(200)),
+            SessionProbeOutcome::Inconclusive
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_probe_does_not_wait_for_refresh_lock() {
+        let account = json!({
+            "id": "switch-probe-locked",
+            "uid": "switch-probe-locked-uid",
+            "variant": "cn",
+            "access_token": "AT-LOCKED",
+            "domain": "www.codebuddy.cn",
+        });
+        let lock = account_refresh_mutex("switch-probe-locked").await;
+        let _guard = lock.try_lock_owned().expect("新锁应可获取");
+        let started = Instant::now();
+        let outcome = probe_session_status_for_switch(&account, Duration::from_millis(500));
+        assert_eq!(outcome, SessionProbeOutcome::Inconclusive);
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "刷新锁被占用时应立即放行，实际耗时 {:?}",
+            started.elapsed()
+        );
     }
 }

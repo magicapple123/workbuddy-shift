@@ -142,6 +142,14 @@ export function notifySwitchResult({
   toast.success(`已切换至「${nickname}」`, {
     description: parts.length ? parts.join("；") : `${variantAppName(accountVariant(account))} 已重启为目标账号。`,
   });
+  // 切号前会话预检命中（warn 模式）：目标账号会话已被服务端移除，按用户选择仍完成切换，
+  // 但官方客户端启动后可能需要重新登录——必须显式提示，不能只报成功。
+  if (res.targetSession?.state === "revoked") {
+    toast.warning("目标账号的登录会话已被服务端移除", {
+      description:
+        "已切换，但官方客户端启动后可能需要重新登录；建议先在账号卡片对该账号点「重新登录」。",
+    });
+  }
   // 定时任务同步失败必须显式提示（账号已切换成功，不能只说成功）；有跳过时逐项给原因。
   if (auto?.error) {
     toast.error("定时任务同步未完成", { description: auto.error });

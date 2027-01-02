@@ -13,6 +13,7 @@
 use super::plan::*;
 use super::*;
 use crate::modules::automation_sync;
+use crate::modules::credential_owner::{OwnerLookup, OwnerState, RenewalRole};
 use crate::modules::runtime_marker;
 use crate::modules::update::APP_VERSION;
 use std::path::{Path, PathBuf};
@@ -231,6 +232,34 @@ pub fn switch_account_with_tasks(
     // `switch_precondition` 按 owner=Shift 放行。handoff_pending（信封 / 未验证交接）
     // 不在此列：拿不到客户端那一代，仍走安全交接或 OAuth。
     let handoff_ready = !target_is_current_live && credential_owner::handoff::is_available(&acc);
+    // 5.14.x 会话预检（#159）：只读确认目标账号的登录会话是否已被服务端移除。
+    // 放在任何写操作（收回所有权 / 备份 / 关进程 / 写认证）之前，拦截时不留下副作用；
+    // 只对「切号本来有机会通过」的状态探测，避免抢占原有所有权闸门的报错。
+    let mut precheck_warn_revoked = false;
+    if !target_is_current_live && !handoff_ready {
+        let role = credential_owner::read_renewal_role();
+        let owner_lookup = credential_owner::owner_state_lookup(&acc);
+        let precheck_eligible = role.role != RenewalRole::ReadOnly
+            && match owner_lookup {
+                // 官方客户端持有但可以按代次收回：claim_back 会放行，值得先预检。
+                OwnerLookup::State(OwnerState::OfficialClient) => true,
+                // Shift 持有的账号先过原有代次校验；不通过就按原报错返回。
+                OwnerLookup::State(OwnerState::Shift) => {
+                    credential_owner::switch_precondition_with_handoff(&acc, false, false).is_ok()
+                }
+                _ => false,
+            };
+        if precheck_eligible {
+            match precheck::evaluate_target(&acc, target_is_current_live, handoff_ready, &progress)
+            {
+                precheck::PrecheckDecision::BlockRevoked => {
+                    return Err(precheck::block_message(&acc));
+                }
+                precheck::PrecheckDecision::WarnRevoked => precheck_warn_revoked = true,
+                precheck::PrecheckDecision::Allow => {}
+            }
+        }
+    }
     if !target_is_current_live && !handoff_ready {
         let _ = credential_owner::claim_back_for_switch(&acc);
     }
@@ -597,6 +626,11 @@ pub fn switch_account_with_tasks(
     result["settingsSync"] = settings_report;
     if let Some(a) = automation_report {
         result["automationSync"] = a;
+    }
+    // 预检命中但模式为 warn：仅在照常切换成功时追加可选字段，供前端追加提示；
+    // 正常切号（未命中）不出现该键，输出与旧版逐字一致。
+    if precheck_warn_revoked {
+        result["targetSession"] = json!({"state": "revoked", "reason": "session_revoked"});
     }
     Ok(result)
 }
