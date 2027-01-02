@@ -2,12 +2,12 @@ import { type ReactElement, type ReactNode } from "react";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { DemoAction } from "@/components/demo-action";
 import { NumberFieldSpec } from "./helpers";
+import { SettingsPanelShell } from "./settings-panel-shell";
 
 interface SettingsGroupProps {
   id: string;
@@ -46,19 +46,12 @@ export interface SettingsCardSection {
 }
 
 export function SettingsGroup({ id, title, children }: SettingsGroupProps) {
+  // 外壳（标题锚点、折叠与摘要）统一在 `SettingsPanelShell`：页面直接渲染的「通用」
+  // 两块与各卡片自己包的这层必须长得一样，折叠状态也由页面同一份 `openIds` 持有。
   return (
-    <section className="min-w-0 space-y-2.5" aria-labelledby={id}>
-      <div className="px-1">
-        {/*
-          `scroll-mt-24`：这一行就是目录跳转与 `#hash` 深链的落点。滚动到「贴顶」会被
-          sticky 的应用顶栏盖住标题（跳过去只看到半张卡片），留出顶栏高度的余量。
-        */}
-        <h2 id={id} className="scroll-mt-24 text-[13px] font-medium leading-5">
-          {title}
-        </h2>
-      </div>
-      <Card className="min-w-0 gap-0 overflow-hidden rounded-xl py-0 shadow-none">{children}</Card>
-    </section>
+    <SettingsPanelShell id={id} title={title}>
+      {children}
+    </SettingsPanelShell>
   );
 }
 
@@ -110,13 +103,30 @@ export function SettingsMergedCard({
   );
 }
 
-function SettingsRow({ children, className }: { children: ReactNode; className?: string }) {
+/**
+ * 一行设置的容器。
+ *
+ * `data-settings-row` 是**行级落点标记**（003 收尾）：搜索命中与节级深链要落到并高亮
+ * 「那一行」，而不是面板标题 `<h2>`（另有零高占位锚点，见 `settings-focus.ts` 的
+ * `SETTINGS_ROW_ATTR`）。同一面板内行标题唯一，`settings-focus` 的面板内查找据此定位；
+ * 行标题不是纯字符串时（如带客户端图标的支持工具行）由调用方显式传 `row`。
+ */
+function SettingsRow({
+  children,
+  className,
+  row,
+}: {
+  children: ReactNode;
+  className?: string;
+  row?: string;
+}) {
   return (
     <div
       className={cn(
         "mx-4 flex min-w-0 items-center justify-between gap-3 border-b border-border/50 px-0 py-2.5 sm:mx-5",
         className,
       )}
+      data-settings-row={row}
     >
       {children}
     </div>
@@ -130,6 +140,8 @@ interface SettingsFieldRowProps {
   children: ReactNode;
   className?: string;
   operational?: boolean;
+  /** 行级落点标记；不传时取 `label`（纯字符串时）。 */
+  row?: string;
 }
 
 export function SettingsFieldRow({
@@ -139,9 +151,13 @@ export function SettingsFieldRow({
   children,
   className,
   operational = false,
+  row,
 }: SettingsFieldRowProps) {
   return (
-    <SettingsRow className={cn("flex-col items-stretch gap-2 sm:flex-row sm:items-center", className)}>
+    <SettingsRow
+      row={row ?? (typeof label === "string" ? label : undefined)}
+      className={cn("flex-col items-stretch gap-2 sm:flex-row sm:items-center", className)}
+    >
       <div className="min-w-0 flex-1">
         {htmlFor ? (
           <Label htmlFor={htmlFor} className="text-[13px] leading-4">
@@ -194,6 +210,7 @@ export function AccordionSettingsRow({
   return (
     <AccordionItem value={value} className={cn("relative", divider && ACCORDION_DIVIDER)}>
       <div
+        data-settings-row={typeof label === "string" ? label : undefined}
         className={cn(
           "relative mx-4 flex min-w-0 flex-col items-stretch justify-between gap-2 py-2.5 sm:mx-5 sm:flex-row sm:items-center",
           actions ? "sm:pr-7" : undefined,

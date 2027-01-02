@@ -204,6 +204,14 @@ pub fn token_history_config_file_at(home: &Path) -> PathBuf {
     store_dir_at(home).join("token_history.json")
 }
 
+/// 本机手动补全的手机号偏好：`<store_root>/local_phone_profiles.json`。
+///
+/// 只服务桌面宿主（Tauri command），**不进**账号库、设置包、备份、导出、同步与诊断，
+/// 也不经 HTTP 路由暴露给 WebUI。按 `variant:uid`（无 uid 回退 `id`）隔离。
+pub fn local_phone_profiles_file() -> PathBuf {
+    store_dir().join("local_phone_profiles.json")
+}
+
 /// 桌面端本机偏好：`<store_root>/desktop_preferences.json`（`closeToTray`，默认 `false`）。
 ///
 /// 描述本机桌面宿主的窗口行为，**不进设置包**、不上云（WebUI 没有「关闭窗口收进托盘」

@@ -1,9 +1,21 @@
-import { createLineCat, type LineCatRenderer } from './cat-motion.js';
+import { createWelcomeScene, type WelcomeScene } from './welcome-scene.js';
+import {
+  createWelcomeLayout,
+  isWelcomeLayoutUsable,
+  RAIL_REVEAL_START,
+  WELCOME_DURATION,
+  type WelcomeLayout,
+} from './shift-motion.js';
 import './welcome.css';
 
-const eye = (id: string) => `<g id="eye-${id}"><path d="M0-4.8Q0 0 0 4.8" fill="none" stroke="#24313f" stroke-width="4.4" stroke-linecap="round"/></g>`;
-
 /**
+ * 开场动画的播放器（任务 004）：启动时跑一次 7 秒的 Shift 键仔，然后把悬浮栏交还。
+ *
+ * 这里只管「什么时候播、播到哪、什么时候停」：每一帧的姿态是 shift-motion.ts 的
+ * 纯函数，DOM 由 welcome-scene.ts 组装和更新。所有提前退出的路径（没有空间、用户
+ * 关了动画、系统要求减少动效、窗口隐藏/失活/改尺寸、渲染抛错、超时）都会走同一个
+ * finish()，它清掉 blocking —— 所以悬浮栏永远是最终可见、可操作的那个状态。
+ *
  * The overlay element itself is rendered by React, which is what keeps the
  * blocking contract honest: `.welcome-blocking > :not(.desktop-welcome)` hides
  * every other direct child of the rail container, so the overlay has to be one.
@@ -11,17 +23,6 @@ const eye = (id: string) => `<g id="eye-${id}"><path d="M0-4.8Q0 0 0 4.8" fill="
  * removes or re-parents it, and it never writes a `className` or a child that
  * React also declares.
  */
-function fillScene(svg: SVGSVGElement, width: number, height: number) {
-  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  svg.innerHTML = `<defs><linearGradient id="welcome-spectrum" gradientUnits="userSpaceOnUse">
-      <stop offset="0"/><stop offset=".125"/><stop offset=".25"/><stop offset=".375"/>
-      <stop offset=".5"/><stop offset=".625"/><stop offset=".75"/><stop offset=".875"/><stop offset="1"/>
-    </linearGradient></defs>
-    <path id="far-legs" fill="#fff" stroke="url(#welcome-spectrum)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-    <path id="living-line" fill="#fff" stroke="url(#welcome-spectrum)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-    <g id="eyes">${eye('left')}${eye('right')}</g>`;
-}
-
 export interface RailWelcomeState {
   /** `pending` before the first play, then `preparing` / `running` / a finish reason. */
   phase: string;
@@ -30,7 +31,7 @@ export interface RailWelcomeState {
 }
 
 export interface RailWelcomeOptions {
-  /** The strip, measured for the character's scale and start point. */
+  /** The strip, measured for the stage the mascot walks on and the rail it hands over to. */
   rail: () => HTMLElement | null;
   auto?: boolean;
   /** Phase changes only; the per-frame elapsed value has its own channel. */
@@ -55,11 +56,13 @@ export interface RailWelcome {
 export function createRailWelcome({ rail, auto = false, onStateChange, onElapsed }: RailWelcomeOptions): RailWelcome {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let preferences: {animation?: boolean} | null = null;
-  let urgent = false, disposed = false, host: SVGSVGElement | null = null, renderer: LineCatRenderer | null = null;
+  let urgent = false, disposed = false, host: SVGSVGElement | null = null, scene: WelcomeScene | null = null;
   let frame = 0, timer: ReturnType<typeof setTimeout> | undefined, timeout: ReturnType<typeof setTimeout> | undefined;
   let active = true, started = 0, elapsed = 0, bounds: DOMRect | null = null, consumed = false;
   let blocking = false, running = false, phase = 'idle';
-  let pendingPlay: {bounds: DOMRect; motionScale: number} | null = null;
+  /** The real strip the animation hands over to; its inline opacity is ours until finish(). */
+  let veil: HTMLElement | null = null;
+  let pendingPlay: {layout: WelcomeLayout; strip: HTMLElement} | null = null;
   // Each new rail controller is a new launch; previous launches must not suppress it.
   let pending = auto && !reduced.matches;
 
@@ -73,12 +76,21 @@ export function createRailWelcome({ rail, auto = false, onStateChange, onElapsed
 
   publish({phase: pending ? 'pending' : 'idle', blocking: pending, running: false});
 
+  /** Give the strip its own opacity back, whatever state the animation stopped in. */
+  function handOver() {
+    if (veil) veil.style.opacity = '';
+    veil = null;
+  }
+
   function finish(reason = 'complete') {
     clearTimeout(timer); clearTimeout(timeout); cancelAnimationFrame(frame); frame = 0;
     pending = false;
     pendingPlay = null;
+    if (scene) { scene.dispose(); scene = null; }
     if (host) host.replaceChildren();
-    renderer = null;
+    // Clear the inline opacity even when the overlay node is already detached: a
+    // failed run must never leave the real rail transparent.
+    handOver();
     bounds = null;
     publish({phase: reason === 'complete' ? 'settled' : reason, blocking: false, running: false});
   }
@@ -92,32 +104,47 @@ export function createRailWelcome({ rail, auto = false, onStateChange, onElapsed
     if (!strip) { finish('no-room'); return false; }
     strip.getAnimations().forEach(animation => animation.cancel());
     bounds = strip.getBoundingClientRect();
-    // Character remains entirely inside the resident 368px window.
-    const motionScale = Math.min(.55, (bounds.x - 10) / 680, (bounds.bottom - bounds.width / 2 - 4) / 160);
-    if (motionScale < .16 || !bounds.height) { finish('no-room'); return false; }
+    // The 400×200 design bed is fitted to the real window: the key's base lands on
+    // the real rail's left/bottom edge, so the mascot always stops beside the
+    // actual strip and the drawn capsule traces that strip's own rectangle.
+    const layout = createWelcomeLayout(innerWidth, innerHeight, {
+      x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height,
+    });
+    if (!isWelcomeLayoutUsable(layout)) { finish('no-room'); return false; }
+    veil = strip;
     // React mounts the overlay from this state change; the animation itself
     // starts in attach(), once there is an element to draw into.
-    pendingPlay = {bounds, motionScale};
+    pendingPlay = {layout, strip};
     publish({phase: 'running', blocking: true, running: true});
     return true;
   }
 
   function start() {
     if (!pendingPlay || !host) return;
-    const {bounds: rect, motionScale} = pendingPlay;
+    const {layout, strip} = pendingPlay;
     pendingPlay = null;
-    fillScene(host, innerWidth, innerHeight);
-    renderer = createLineCat(host, {rail: {x: rect.x, y: rect.y, width: rect.width, height: rect.height}, motionScale});
     elapsed = 0; consumed = true;
     started = performance.now();
-    renderer.render(0); onElapsed(0);
+    try {
+      scene = createWelcomeScene(host, layout);
+      scene.render(0);
+    } catch { return finish('render-error'); }
+    onElapsed(0);
     const tick = (now: number) => {
-      if (!eligible()) return finish('interrupted');
-      elapsed = Math.min(7, (now - started) / 1000);
-      try { renderer!.render(elapsed); } catch { return finish('render-error'); }
-      onElapsed(elapsed);
-      if (elapsed >= 6.65 && blocking) publish({blocking: false});
-      if (elapsed >= 7) return finish();
+      if (!eligible() || !scene) return finish('interrupted');
+      elapsed = Math.min(WELCOME_DURATION, Math.max(0, (now - started) / 1000));
+      try {
+        const pose = scene.render(elapsed);
+        if (elapsed >= RAIL_REVEAL_START) {
+          // Hand over while the drawn outline is still fading out: put the strip
+          // on the same opacity curve first, then drop blocking so any re-render
+          // it triggers already sees the faded-in value.
+          strip.style.opacity = String(Number(pose.rail.opacity.toFixed(3)));
+          if (blocking) publish({blocking: false});
+        }
+        onElapsed(elapsed);
+      } catch { return finish('render-error'); }
+      if (elapsed >= WELCOME_DURATION) return finish();
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);

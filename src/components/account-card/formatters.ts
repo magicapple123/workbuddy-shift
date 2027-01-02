@@ -160,14 +160,23 @@ export function formatRateLimitModelShort(model?: string | null): string | null 
 /** 标记文本在「…」菜单里的截断长度（菜单宽 160px，8 个字刚好看得出是哪一条）。 */
 export const MARK_MENU_TEXT_MAX = 8;
 
-/** 标记是否已过期（`expiresAt === null` = 不自动过期，永远不算过期）。 */
+/**
+ * 标记是否已过期（**过期时刻含等号**：`expiresAt === now` 就算过期）。
+ *
+ * 等号这一侧是刻意选的：到期时刻是「这一刻起不再有效」，所以 `expiresAt` 那一刻卡片上
+ * 就不该再显示它。`expiresAt === null` 是「不自动过期」（手动解除），永远不算过期 —— 别把
+ * `null` 当成 0（那会让永久标记在刷新后凭空消失）。
+ *
+ * 全项目只有这一处判据：卡片 chip（`activeMark`）、菜单文案、标记弹窗的「编辑 / 新增」判断
+ * 都走它或者 `activeMark`，不在各自文件里再写一份 `expiresAt <= now`。
+ */
 export function isMarkExpired(mark: AccountMark, now: number): boolean {
   return typeof mark.expiresAt === "number" && mark.expiresAt <= now;
 }
 
 /**
  * 卡片上应当展示的标记：已过期返回 `null`（图标隐藏），**记录仍然保留**在账号库里
- * ——编辑对话框据此显示「已过期」，用户可以续期或改成永久。
+ * ——底层记录不删（也不新增历史库），只是不再显示；再次进入标记弹窗是空白新增态。
  */
 export function activeMark(
   account: { mark?: AccountMark | null },
@@ -176,6 +185,18 @@ export function activeMark(
   const mark = account.mark;
   if (!mark) return null;
   return isMarkExpired(mark, now) ? null : mark;
+}
+
+/**
+ * 「…」菜单里标记项的文案：有效期内是「编辑标记：文本」，没有标记或**已过期**
+ * 一律是「添加标记」。
+ *
+ * 传进来的必须是 `activeMark(...)` 的结果（不是账号上的原始 `mark`）：过期的记录在卡片上
+ * 已经隐藏了，菜单却写「编辑标记」会让人以为还生效；点进去也只是空白新增态。
+ */
+export function markMenuLabel(mark: AccountMark | null): string {
+  if (!mark) return "添加标记";
+  return `编辑标记：${truncateMarkText(mark.text)}`;
 }
 
 /**

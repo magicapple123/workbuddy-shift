@@ -14,6 +14,8 @@ import {
   ENCRYPTED_CREDENTIAL_READ_OFF_HINT,
   RELOGIN_RECOVERY_HINT,
 } from "./status-chips";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
 import { RELOGIN_CONFIRMED_LABEL } from "./credential-state";
 
 /**
@@ -279,5 +281,52 @@ describe("续期状态 chip（ISS-08）", () => {
     );
     expect(html).toContain("官方客户端持有（可切回）");
     expect(html).toContain("bg-warning-soft");
+  });
+});
+
+/**
+ * 008｜过期标记：卡片上「过期即隐藏」由 `activeMark`（`expiresAt <= now`）一处判定。
+ *
+ * 这里从真实状态组件走一遍渲染，钉住三件用户能看见的事：
+ * 1. 有效期内有标记图标（`aria-label` 带标记文本）；
+ * 2. 到期时刻含等号 —— `expiresAt === now` 就已经不渲染；
+ * 3. 永久标记（`expiresAt === null`）永远渲染，不会被误判成过期。
+ */
+describe("008 过期标记：卡片 chip 的有效期边界", () => {
+  const now = new Date(2026, 10, 20, 22, 50, 0).getTime();
+  const withMark = (expiresAt: number | null) =>
+    account({
+      mark: { text: "即将限额", color: "warning", createdAt: now - 60_000, expiresAt },
+    });
+  const html = (meta: AccountMeta) =>
+    renderToStaticMarkup(
+      // 标记 chip 是个带 tooltip 的按钮：真实卡片里由 `AccountCard` 提供 `TooltipProvider`。
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(AccountStatusChips, {
+          account: meta,
+          activeProductCount: 0,
+          compact: false,
+          now,
+        }),
+      ),
+    );
+
+  it("有效期内渲染标记 chip", () => {
+    const out = html(withMark(now + 60_000));
+    expect(out).toContain("标记：即将限额");
+  });
+
+  it("到期时刻含等号：expiresAt === now 就不再渲染（记录仍保留在账号上）", () => {
+    const boundary = withMark(now);
+    expect(html(boundary)).not.toContain("标记：即将限额");
+    expect(html(withMark(now - 1))).not.toContain("标记：即将限额");
+    // 只是不显示，记录没有被前端删掉（后端记录同理保留，不新增历史库）。
+    expect(boundary.mark?.text).toBe("即将限额");
+  });
+
+  it("永久标记（expiresAt = null）一直渲染，不因时间被误伤", () => {
+    expect(html(withMark(null))).toContain("标记：即将限额");
   });
 });

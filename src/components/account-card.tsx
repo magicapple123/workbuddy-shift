@@ -1,8 +1,9 @@
 import { useSharedNow } from "@/lib/use-shared-clock";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { displayName } from "@/lib/account-display";
+import { cardDisplayName } from "@/lib/account-display";
 import { avatarTone } from "@/lib/avatar-tone";
+import { useLocalPhoneProfile } from "@/lib/local-phone";
 
 import { AccountCardActions } from "./account-card/tool-actions";
 import { AccountCardHeader } from "./account-card/header";
@@ -44,7 +45,9 @@ export function AccountCard(props: AccountCardProps) {
     lastUsedAt !== null ||
     Boolean(keepaliveConfig && keepaliveConfig.keepalive_days > 0 && !account.needsRelogin);
   const now = useSharedNow(needsFastClock ? 1_000 : needsSlowClock ? 60_000 : null);
-  const name = displayName(account);
+  // 005：选择手机号展示时默认只显示遮盖号；仅本机明确开启「卡片显示完整手机号」后才显示完整号。
+  const localPhone = useLocalPhoneProfile(account.id);
+  const name = cardDisplayName(account, localPhone);
   const avatarClass = avatarTone(name);
   const activeProductCount = [workbuddyActive, codebuddyCliActive, codebuddyCnIdeActive, vscodeExtActive, jetbrainsActive].filter(Boolean).length;
 

@@ -1,42 +1,53 @@
-import { useEffect, useRef, useState } from "react";
-import { Link2, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, Link2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { DemoAction } from "@/components/demo-action";
 import { LargeSessionConfirmDialog } from "@/components/switch-account-dialog/large-session-confirm-dialog";
 import { needsConfirmOf } from "@/components/switch-account-dialog/large-session-confirm";
 import { SessionTreeList } from "@/components/session-tree";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { displayName } from "@/lib/account-display";
 import * as api from "@/lib/api";
 import { notifyFailure } from "@/lib/failure-notice";
 import { toggleGroupSelection, toggleSessionSelection, toggleSetKey } from "@/lib/session-selection";
-import {
-  SESSION_USAGE_ATTRIBUTION,
-  SESSION_USAGE_ATTRIBUTION_DETAIL,
-  SESSION_USAGE_ATTRIBUTION_TOAST,
-} from "@/lib/session-usage-copy";
+import { SESSION_USAGE_ATTRIBUTION_TOAST } from "@/lib/session-usage-copy";
 import type {
   AccountMeta,
   NeedsConfirmItem,
   Session,
-  SessionCopyPlan,
   SessionCopyPreview,
   SessionGroupClient,
   WbVariant,
 } from "@/lib/types";
-import { accountVariant, variantLabel } from "@/lib/variant";
 import { useAccountsStore } from "@/stores/accounts";
+import { accountVariant } from "@/lib/variant";
 import { LINKED_TREE_MIN_H } from "./constants";
+import { LinkedAccountGrid } from "./add-linked-account-grid";
 import {
   linkedCopyBusyLabel,
   linkedCopyMigrateHint,
   linkedCopyPrimaryLabel,
   linkedCopySubmitSummary,
 } from "./add-linked-copy-labels";
+import { LinkedReviewStep } from "./add-linked-review-step";
+import { LinkedAuxBlocked, LinkedTargetResults } from "./add-linked-target-results";
+import {
+  LINKED_WIZARD_LAST_STEP,
+  LinkedWizardBatchBar,
+  LinkedWizardLayout,
+  LinkedWizardSearch,
+  LinkedWizardSteps,
+  applyBatchSelection,
+  createRequestSequencer,
+  filterAccountsByQuery,
+  filterSessionsByQuery,
+  resolveWizardNavigation,
+  sourcePickResetsSelection,
+  treeGroupKeys,
+  type LinkedWizardStep,
+  type SessionBatchAction,
+} from "./add-linked-wizard";
 import { shouldAskToDrop, skippedLineNotes, type DamagedLineHint } from "./damaged-line-confirm";
 import { SkipDamagedLineDialog } from "./skip-damaged-line-dialog";
 import {
@@ -51,22 +62,30 @@ import {
   linkedSessionTargetOptions,
 } from "./linked-session";
 import {
-  TARGET_RESULT_STATUS_LABEL,
+  applyTargetBatch,
   classifyWorkbuddyReport,
-  clearTargets,
   failedTargetResult,
-  invertTargets,
   mergeTargetResults,
+  migratableIds,
   migrateDisabledReason,
-  selectAllTargets,
-  targetResultSummary,
+  pruneMigrateIds,
   toggleTarget,
+  type TargetBatchAction,
   type TargetCopyResult,
 } from "./add-linked-targets";
 
+/** 预览汇总与用量归属说明的实现在 `./add-linked-review-step`，这里原样转出。 */
+export { SessionUsageAttributionNote, copyPlanSummary } from "./add-linked-review-step";
+
 /**
- * 右上角「新增关联会话」弹窗（与切号弹窗同构）：来源账号 → 会话树勾选 → 目标账号，
- * 一次提交全部勾选。会话树复用 `SessionTreeList`（任务平铺 / 空间按文件夹分组 / 组头三态勾选）。
+ * 右上角「新增关联会话」弹窗（与切号弹窗同构）：三步向导——
+ * ① 来源会话（直接列来源账号 → 可搜索会话树 + 批量勾选）→
+ * ② 目标账号（双列账号网格、搜索、全选 / 反选 / 清空，筛选后批量只作用于当前筛选结果）→
+ * ③ 确认关联（真实来源 / 目标 / 数量 + 新增 · 复用 · 待核验预览 + 迁移勾选 + 附加内容）。
+ *
+ * 头部（标题 + 步骤）与底部（摘要 + 按钮）固定，中间只有一条纵向滚动区（会话树不再自带
+ * 滚动，见 `SessionTreeList` 的 `scrollable`），切步时滚动区回到顶部、整窗高度不变。
+ * 「返回保留有效选择；换来源作废失效选择；改目标重新校验预览；旧预览响应不得覆盖新结果」。
  *
  * 四个客户端都开放这个入口，但后端入口分三类（见 `./linked-session`）：
  * - WorkBuddy 走 `copySessionsCross`（按账号档位选库，源与目标都可跨档）；
@@ -96,6 +115,15 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
 }) {
   const accounts = useAccountsStore((state) => state.accounts);
   const [open, setOpen] = useState(false);
+  /** 向导当前步骤：0 来源会话 / 1 目标账号 / 2 确认关联。 */
+  const [step, setStep] = useState<LinkedWizardStep>(0);
+  /** 步骤一里的子视图：`true` = 在账号网格里挑来源，`false` = 已选好来源、在勾会话。 */
+  const [pickingSource, setPickingSource] = useState(true);
+  /** 两个搜索框（换步时清空：新的一步是另一批候选）。 */
+  const [sessionQuery, setSessionQuery] = useState("");
+  const [targetQuery, setTargetQuery] = useState("");
+  /** 中间滚动区：切步时把 `scrollTop` 归零，避免上一页的滚动位置带过来。 */
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const [sourceAccountId, setSourceAccountId] = useState("");
   /** 目标账号勾选集合（ISS-08）：WorkBuddy 可多选，按勾选顺序逐目标复制；其余客户端单选。 */
   const [targetAccountIds, setTargetAccountIds] = useState<string[]>([]);
@@ -123,12 +151,18 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
   /**
    * 复制 / 迁移预览（issue #59）：后端判定"这次会复用还是新增"以及逐条能否迁移。
    *
-   * `null` = 还没有可展示的判定（未选目标 / 未勾选 / 插件客户端不适用 / 预览失败）。
+   * `null` = 还没有可展示的判定（未选目标 / 未勾选 / 插件客户端不适用 / 预览失败 / 正在核验）。
    * 预览只读且**不阻断**复制：拿不到判定时仍可照旧复制，后端执行时会逐条再校验。
    */
   const [copyPreview, setCopyPreview] = useState<SessionCopyPreview | null>(null);
-  /** 预览请求代号：勾选变化很快，晚到的旧结果不得覆盖新判定。 */
-  const previewRequestId = useRef(0);
+  /** 预览请求在途（第三步据此显示「正在核验这次会怎样…」而不是"拿不到预览"）。 */
+  const [previewLoading, setPreviewLoading] = useState(false);
+  /** 预览请求代号：勾选 / 目标变化很快，晚到的旧结果不得覆盖新判定。 */
+  const previewSeq = useRef(createRequestSequencer());
+  /** 源会话读取代号：换来源后晚到的旧响应不得写进新来源的会话树。 */
+  const sessionsSeq = useRef(createRequestSequencer());
+  /** 复制请求代号：关窗换代后，晚到的结果不得再关闭或改写当前这次弹窗。 */
+  const copySeq = useRef(createRequestSequencer());
   /**
    * 用户逐条勾选「迁移」的会话（默认空 = 只复制）。
    *
@@ -151,9 +185,6 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
    * 取消时直接丢弃、不发第二次请求。
    */
   const [largeConfirm, setLargeConfirm] = useState<{ items: NeedsConfirmItem[]; retry: () => void } | null>(null);
-  const requestId = useRef(0);
-  /** 复制请求代号。关窗换代后，晚到的结果不得再关闭或改写当前这次弹窗。 */
-  const copyRequestId = useRef(0);
   // WorkBuddy 国际版暂不支持会话复制（ISS-04）：国际版账号不出现在来源/目标候选中。
   const hasWorkbuddyAiAccount = client === "workbuddy" && accounts.some((account) => accountVariant(account) === "ai");
   const workbuddyAccounts = client === "workbuddy"
@@ -190,27 +221,46 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
   const clientAccountLabel = linkedSessionAccountLabel(client);
   /** 本次复制请求要带上的档位：只有 CodeBuddy IDE 需要，其余客户端不传（后端会拒绝多余档位）。 */
   const copyVariantScope = linkedSessionScopesTargets(client) ? variantScope : undefined;
+  /** 步骤一是否在账号网格：还没选来源，或点了「更换账号」回看。 */
+  const showSourceGrid = pickingSource || !sourceAccountId;
+  /** 会话语义上的候选（搜索后）：批量勾选与「无匹配」判断都用它。 */
+  const visibleSessions = useMemo(() => filterSessionsByQuery(sessions, sessionQuery), [sessions, sessionQuery]);
+  /** 目标语义上的候选（搜索后）：批量勾选的作用域就是它。 */
+  const visibleTargets = filterAccountsByQuery(targetOptions, targetQuery);
+  /** 来源 / 目标显示名（第三步摘要与回执列表用；不存在的账号退回 id）。 */
+  const targetNames = targetAccountIds.map((id) => {
+    const account = workbuddyAccounts.find((item) => item.id === id);
+    return account ? displayName(account) : id;
+  });
+  /** 页脚摘要用的目标称呼：多选时是「N 个目标账号」，单选时是账号名。 */
+  const targetLabel =
+    multiTargetCapable && targetAccountIds.length > 1
+      ? `${targetAccountIds.length} 个目标账号`
+      : targetAccount ? displayName(targetAccount) : "";
 
   async function loadSessions(account: AccountMeta) {
-    const id = ++requestId.current;
+    const seq = sessionsSeq.current;
+    const token = seq.start();
     setSessionsLoading(true);
     setSessionsError("");
     try {
       const result = await api.listAccountSessions(account.id, client);
-      if (requestId.current !== id) return;
+      if (!seq.isCurrent(token)) return;
       // 插件会话没有工作目录概念（只有 workspaceHash）：补空 cwd，交给会话树平铺展示。
       setSessions(result.sessions.map((session) => ({ ...session, cwd: session.cwd ?? "" })));
       setDataRoot(result.dataRoot);
     } catch (error) {
-      if (requestId.current !== id) return;
+      if (!seq.isCurrent(token)) return;
       setSessions([]);
       setSessionsError(api.asError(error));
     } finally {
-      if (requestId.current === id) setSessionsLoading(false);
+      if (seq.isCurrent(token)) setSessionsLoading(false);
     }
   }
   // 换来源账号：作废在途请求，勾选 / 展开 / 目标账号全部重来，源会话按新账号重新加载。
   function changeSource(id: string) {
+    sessionsSeq.current.invalidate();
+    previewSeq.current.invalidate();
     setSourceAccountId(id);
     setTargetAccountIds([]);
     setTargetResults([]);
@@ -220,11 +270,26 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
     setExpanded(new Set());
     // 换来源账号 = 换一批会话：预览判定与迁移勾选全部作废（旧 id 在新来源里没有意义）。
     setCopyPreview(null);
+    setPreviewLoading(false);
     setMigrateIds(new Set());
-    requestId.current += 1;
+    // 搜索词只对上一批候选有意义：换一批就清掉，避免新列表被旧关键词筛空。
+    setSessionQuery("");
+    setTargetQuery("");
     setSessionsLoading(false);
     const account = workbuddyAccounts.find((item) => item.id === id);
     if (account) void loadSessions(account);
+  }
+  /**
+   * 步骤一选中来源账号。
+   *
+   * 选回**同一个**账号 = 用户只是回看会话树，已有勾选 / 目标全部保留（「返回保留有效选择」）；
+   * 换账号 = 旧选择在新来源里没有意义，走 {@link changeSource} 整批作废。
+   */
+  function chooseSource(accountId: string) {
+    if (busy) return;
+    setPickingSource(false);
+    if (!sourcePickResetsSelection(sourceAccountId, accountId)) return;
+    changeSource(accountId);
   }
   // 预填消费：账号库与读取函数每次渲染都会变，用 ref 取最新值——把它们放进依赖会让
   // 「复制后刷新账号库」把用户已经改过的来源 / 目标覆盖回去。依赖只留 `prefill`
@@ -236,9 +301,11 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
   useEffect(() => {
     if (!prefill) return;
     // 与手动打开同一套复位：作废在途请求、清空勾选，再按预填项落座。
-    requestId.current += 1;
-    copyRequestId.current += 1;
+    sessionsSeq.current.invalidate();
+    copySeq.current.invalidate();
+    previewSeq.current.invalidate();
     setSessionsLoading(false);
+    setPreviewLoading(false);
     setBusy(false);
     setSessions([]);
     setSessionsError("");
@@ -248,19 +315,41 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
     setCopyPreview(null);
     setMigrateIds(new Set());
     setTargetResults([]);
+    // 预填已经选好来源，直接进「勾会话」这一步（不落在账号网格上）。
+    setStep(0);
+    setPickingSource(false);
+    setSessionQuery("");
+    setTargetQuery("");
     setSourceAccountId(prefill.sourceAccountId);
     setTargetAccountIds(prefill.targetAccountId ? [prefill.targetAccountId] : []);
     setOpen(true);
     const account = accountsRef.current.find((item) => item.id === prefill.sourceAccountId);
     if (account) void loadSessionsRef.current(account);
   }, [prefill]);
+  // 切步 / 切换「选来源 · 勾会话」子视图后，中间滚动区回到顶部；头部底部固定、整窗定高，
+  // 所以前后切换不会出现整窗跳动。
+  useEffect(() => {
+    if (!open) return;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [open, step, pickingSource]);
+  // 搜索命中后把分组默认展开：会话树默认折叠，不展开的话命中项全藏在组里，看起来像搜不到。
+  // 只在真的新增了键时才写 state（否则每次渲染都换 Set 会造成无意义的更新）。
+  useEffect(() => {
+    if (sessionQuery.trim() === "" || visibleSessions.length === 0) return;
+    const keys = treeGroupKeys(visibleSessions);
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      for (const key of keys) next.add(key);
+      return next.size === prev.size ? prev : next;
+    });
+  }, [sessionQuery, visibleSessions]);
   function blockDismissWhileBusy(event: { preventDefault: () => void }) {
     // 遮罩写明执行中不可关闭；只藏关闭按钮挡不住 Esc 和点遮罩。
     if (busy) event.preventDefault();
   }
   /** 关闭弹窗并消费预填：预填只对「这一次」打开有效，下次手动打开回到干净状态。 */
   function closeAndConsume() {
-    requestId.current += 1;
+    sessionsSeq.current.invalidate();
     setSessionsLoading(false);
     setOpen(false);
     onPrefillConsumed?.();
@@ -268,15 +357,18 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
   function openChange(next: boolean) {
     if (!next) {
       if (busy) return;
-      // 关闭时作废在途的会话读取和复制回写：晚到结果不得写回下一次打开。
-      copyRequestId.current += 1;
+      // 关闭时作废在途的会话读取、预览与复制回写：晚到结果不得写回下一次打开。
+      copySeq.current.invalidate();
+      previewSeq.current.invalidate();
       closeAndConsume();
       return;
     }
     // 重新打开回到干净状态：来源 / 目标 / 勾选都重选，不复用上一次的会话列表。
-    requestId.current += 1;
-    copyRequestId.current += 1;
+    sessionsSeq.current.invalidate();
+    copySeq.current.invalidate();
+    previewSeq.current.invalidate();
     setSessionsLoading(false);
+    setPreviewLoading(false);
     setBusy(false);
     setSourceAccountId("");
     setTargetAccountIds([]);
@@ -289,7 +381,34 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
     setCopyMemory(false);
     setCopyPreview(null);
     setMigrateIds(new Set());
+    setStep(0);
+    setPickingSource(true);
+    setSessionQuery("");
+    setTargetQuery("");
     setOpen(true);
+  }
+  /** 切到指定步骤：清掉入口搜索词（换一步就是换一批候选）。滚动区归零由上面的 effect 负责。 */
+  function goToStep(next: LinkedWizardStep) {
+    if (next === step) return;
+    setSessionQuery("");
+    setTargetQuery("");
+    setStep(next);
+  }
+  /** 当前步骤能否前进：步骤一是「有来源且勾了会话」，步骤二是「至少一个目标」。 */
+  const canAdvance = step === 0
+    ? Boolean(sourceAccount) && selected.size > 0
+    : targetAccountIds.length > 0;
+  /** 提交条件（既有口径，一字未改）：来源 / 目标 / 会话齐备，且目标不同源。 */
+  const canSubmit = Boolean(sourceAccount) && targetAccountIds.length > 0 && sourceAccount?.id !== targetAccountId && selected.size > 0;
+  function stepForward() {
+    const next = resolveWizardNavigation({ step, action: "next", busy, canAdvance });
+    if (next === null) return;
+    goToStep(next);
+  }
+  function stepBack() {
+    const next = resolveWizardNavigation({ step, action: "back", busy, canAdvance });
+    if (next === null) return;
+    goToStep(next);
   }
   function toggleSession(id: string) {
     // 执行期间锁定已勾选会话：中途变更会让各目标复制到的内容不一致。
@@ -311,39 +430,57 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
       multiTargetCapable ? toggleTarget(prev, accountId) : [accountId],
     );
   }
+  /** 会话批量勾选：只作用于当前筛选结果（作用域外的勾选原样保留）。 */
+  function batchSessions(action: SessionBatchAction) {
+    if (busy) return;
+    setSelected((prev) => applyBatchSelection(visibleSessions.map((session) => session.id), prev, action));
+  }
+  /** 目标批量勾选：同样只作用于当前筛选结果（「全选 / 反选 / 清空」的作用范围在栏上写明）。 */
+  function batchTargets(action: TargetBatchAction) {
+    if (busy) return;
+    setTargetAccountIds((prev) => applyTargetBatch(visibleTargets, prev, action));
+  }
   /**
    * 拉一次复制预览（只读）。
    *
    * 只对 WorkBuddy 生效：插件侧走 `copyLinkedSessions`，既没有"复用还是新增"的判定，
-   * 也没有迁移能力。勾选集合、来源或目标任一变化都重算，用户看到的就是最新现场。
+   * 也没有迁移能力。勾选集合、来源或目标任一变化都重算：依赖里放的是**目标列表本身**
+   * （不是只放首个目标），所以增删目标也会重新校验；开新请求时先把旧判定作废并标成
+   * 「核验中」，晚到的旧响应由 `previewSeq` 拦掉，绝不覆盖新结果。
    */
   useEffect(() => {
-    const id = ++previewRequestId.current;
-    if (!open || client !== "workbuddy" || !sourceAccountId || !targetAccountId || selected.size === 0) {
+    const seq = previewSeq.current;
+    const token = seq.start();
+    const firstTargetId = targetAccountIds[0] ?? "";
+    if (!open || client !== "workbuddy" || !sourceAccountId || !firstTargetId || selected.size === 0) {
       setCopyPreview(null);
-      setMigrateIds(new Set());
+      setPreviewLoading(false);
+      setMigrateIds((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
+    setCopyPreview(null);
+    setPreviewLoading(true);
     void api
-      .previewSessionCopy(targetAccountId, [...selected], sourceAccountId)
+      .previewSessionCopy(firstTargetId, [...selected], sourceAccountId)
       .then((preview) => {
-        if (previewRequestId.current !== id) return;
+        if (!seq.isCurrent(token)) return;
         setCopyPreview(preview);
-        const allowed = new Set(
-          preview.items.filter((item) => item.migration.allowed).map((item) => item.id),
-        );
-        setMigrateIds((prev) => new Set([...prev].filter((sid) => allowed.has(sid))));
+        setPreviewLoading(false);
+        const allowed = migratableIds(preview.items);
+        setMigrateIds((prev) => pruneMigrateIds(prev, allowed));
       })
       .catch(() => {
-        if (previewRequestId.current !== id) return;
+        if (!seq.isCurrent(token)) return;
         // 预览失败不阻断复制：只是不展示判定与迁移入口（执行时后端仍逐条校验）。
         setCopyPreview(null);
-        setMigrateIds(new Set());
+        setPreviewLoading(false);
+        setMigrateIds((prev) => (prev.size === 0 ? prev : new Set()));
       });
-  }, [open, client, sourceAccountId, targetAccountId, selected]);
+  }, [open, client, sourceAccountId, targetAccountIds, selected]);
   // 多选目标时迁移在语义上不成立：已有迁移勾选全部作废，避免被带进下一轮请求。
   useEffect(() => {
-    if (targetAccountIds.length > 1) setMigrateIds(new Set());
+    if (targetAccountIds.length <= 1) return;
+    setMigrateIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, [targetAccountIds]);
   function toggleGroup(ids: string[]) {
     if (busy) return;
@@ -388,7 +525,8 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
    */
   async function copyAndLinkEditor(restart: boolean) {
     if (!sourceAccount || !targetAccountId || sourceAccount.id === targetAccountId || selected.size === 0 || busy) return;
-    const copyId = ++copyRequestId.current;
+    const seq = copySeq.current;
+    const copyToken = seq.start();
     setBusy(true);
     try {
       const report = await api.copyLinkedSessions({
@@ -415,7 +553,7 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
       if (skipped.length > 0) toast.info(`有 ${skipped.length} 个会话因内容缺失被跳过`, { description: skipped.map((item) => item.error).join("；") });
       if (report.editorError) toast.warning(`${editorLabel} 未能自动重新打开`, { description: report.editorError });
       // 关窗换代后，结果已经提示过；不要把新打开的弹窗关掉，也不要清掉新一次执行的 busy。
-      if (copyRequestId.current !== copyId) {
+      if (!seq.isCurrent(copyToken)) {
         if (status === "linked") onDone();
         return;
       }
@@ -428,7 +566,7 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
       // 异常路径优先用结构化提示：带上宿主下发的「下一步」与错误码（ISS-05）。
       notifyFailure("复制并关联失败", error);
     } finally {
-      if (copyRequestId.current === copyId) setBusy(false);
+      if (seq.isCurrent(copyToken)) setBusy(false);
     }
   }
   async function copyAndLinkWorkbuddy(ignoreAux = false, dropDamagedLines = false) {
@@ -447,7 +585,8 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
     opts: { ignoreAux?: boolean; dropDamagedLines?: boolean; confirmLarge?: boolean },
   ) {
     if (!sourceAccount || targetIds.length === 0 || selected.size === 0 || busy) return;
-    const copyId = ++copyRequestId.current;
+    const seq = copySeq.current;
+    const copyToken = seq.start();
     setBusy(true);
     setAuxBlocked(null);
     // 从既有回执继续：失败项单独重试时，其余目标的报告保留不动。
@@ -456,7 +595,7 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
     let blockedByAux = false;
 
     for (const targetId of targetIds) {
-      if (copyRequestId.current !== copyId) return;
+      if (!seq.isCurrent(copyToken)) return;
       const targetAccount = workbuddyAccounts.find((item) => item.id === targetId) ?? null;
       const targetName = targetAccount ? displayName(targetAccount) : "目标账号";
       try {
@@ -554,10 +693,10 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
         }
         results = mergeTargetResults(results, [failedTargetResult(targetId, message)]);
       }
-      if (copyRequestId.current === copyId) setTargetResults(results);
+      if (seq.isCurrent(copyToken)) setTargetResults(results);
     }
 
-    if (copyRequestId.current !== copyId) return;
+    if (!seq.isCurrent(copyToken)) return;
     setBusy(false);
     const anyFailed = results.some((result) => result.status === "failed");
     // 有待确认的「跳过坏行」或账本忽略兜底时先不关：确认框 / 兜底面板要压在同一个上下文上。
@@ -571,24 +710,125 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
   function retryTarget(targetId: string) {
     void runWorkbuddyTargets([targetId], {});
   }
-  // 页脚摘要固定带目标账号名：摘要随勾选数与目标变化，执行前就能确认去向。
   // 勾了迁移就是**破坏性语义**（源账号不再显示），摘要与主按钮都改称「迁移」——
   // 否则勾选框的唯一可见差异就是陷阱（文案见 ./add-linked-copy-labels）。
   const migrateCount = migrateIds.size;
   const migrateHint = linkedCopyMigrateHint(migrateCount);
-  const targetLabel =
-    multiTargetCapable && targetAccountIds.length > 1
-      ? `${targetAccountIds.length} 个目标账号`
-      : targetAccount
-        ? displayName(targetAccount)
-        : "";
-  const summarySub = !sourceAccount
-    ? "先选择来源账号"
-    : targetAccountIds.length === 0
-      ? "再选择目标账号"
-      : selected.size > 0
-        ? linkedCopySubmitSummary(targetLabel, migrateCount)
-        : `勾选要复制到「${targetLabel}」的会话`;
+  /** 页脚主按钮：前两步是向导动作，第三步就是提交（文案随迁移条数改词）。 */
+  const primaryLabel = busy
+    ? "处理中…"
+    : step === 0
+      ? "下一步"
+      : step === 1
+        ? "预览关联"
+        : linkedCopyPrimaryLabel(migrateCount);
+  const primaryDisabled = busy || (step === LINKED_WIZARD_LAST_STEP ? !canSubmit : !canAdvance);
+  const primaryButton = (
+    <Button
+      variant={step === LINKED_WIZARD_LAST_STEP && migrateCount > 0 ? "destructive" : "default"}
+      disabled={primaryDisabled}
+      onClick={() => {
+        if (step === LINKED_WIZARD_LAST_STEP) void copyAndLink();
+        else stepForward();
+      }}
+    >
+      {busy ? <Loader2 className="animate-spin" /> : step === LINKED_WIZARD_LAST_STEP ? <Link2 /> : <ChevronRight />}
+      {primaryLabel}
+    </Button>
+  );
+  /** 页脚摘要第一行（未选来源时先提示动作，其余时候是勾选数）。 */
+  const footerTitle = step === 0 && !sourceAccountId ? "先选择来源账号" : `已选 ${selected.size} 个会话`;
+  /** 页脚摘要第二行（随步骤变化；第三步是提交动作与去向）。 */
+  const footerSub = step === 0
+    ? sourceAccountId
+      ? selected.size > 0
+        ? "下一步选择目标账号"
+        : "从会话树里勾选要复制的会话"
+      : "先选一个来源账号"
+    : step === 1
+      ? targetAccountIds.length === 0
+        ? "再选择目标账号"
+        : `共 ${targetAccountIds.length} 个目标账号`
+      : linkedCopySubmitSummary(targetLabel, migrateCount);
+  const sessionBatchDisabled = busy || sessionsLoading || visibleSessions.length === 0;
+  const targetBatchDisabled = busy || visibleTargets.length === 0;
+  const toolbar = step === 0 ? (
+    showSourceGrid ? (
+      <div className="space-y-1">
+        <p className="text-sm font-medium">选择来源账号</p>
+        <p className="text-xs text-muted-foreground">选择后即可勾选要复制的会话；这里只列出 {clientAccountLabel}。</p>
+        {hasWorkbuddyAiAccount && (
+          <p className="text-xs text-muted-foreground">WorkBuddy 国际版暂不支持会话复制，国际版账号不会出现在候选中。</p>
+        )}
+      </div>
+    ) : (
+      <div className="space-y-2">
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <p className="min-w-0 truncate text-sm font-medium">
+            来源账号：{sourceAccount ? displayName(sourceAccount) : ""}
+          </p>
+          <button
+            type="button"
+            className="shrink-0 cursor-pointer text-xs text-primary hover:underline disabled:cursor-default disabled:opacity-50"
+            disabled={busy}
+            onClick={() => setPickingSource(true)}
+          >
+            更换账号
+          </button>
+        </div>
+        <LinkedWizardSearch
+          value={sessionQuery}
+          onChange={setSessionQuery}
+          placeholder="搜索会话名称"
+          label="搜索会话"
+          disabled={busy}
+        />
+        <LinkedWizardBatchBar
+          countText={sessionQuery.trim() ? `匹配 ${visibleSessions.length} 个会话` : `共 ${sessions.length} 个会话`}
+          selectedText={`已选 ${selected.size} 个会话`}
+          scopeNote={sessionQuery.trim() ? "批量操作只作用于当前筛选结果" : null}
+          actions={[
+            {
+              key: "all",
+              label: sessionQuery.trim() ? "全选匹配项" : "全选",
+              disabled: sessionBatchDisabled,
+              onClick: () => batchSessions("all"),
+            },
+            { key: "invert", label: "反选", disabled: sessionBatchDisabled, onClick: () => batchSessions("invert") },
+            { key: "clear", label: "清空", disabled: sessionBatchDisabled, onClick: () => batchSessions("clear") },
+          ]}
+        />
+      </div>
+    )
+  ) : step === 1 ? (
+    <div className="space-y-2">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <p className="shrink-0 text-sm font-medium">选择目标账号</p>
+        <p className="min-w-0 truncate text-xs text-muted-foreground">
+          从「{sourceAccount ? displayName(sourceAccount) : ""}」复制 {selected.size} 个会话
+        </p>
+      </div>
+      <LinkedWizardSearch
+        value={targetQuery}
+        onChange={setTargetQuery}
+        placeholder="搜索账号"
+        label="搜索账号"
+        disabled={busy}
+      />
+      <LinkedWizardBatchBar
+        countText={targetQuery.trim() ? `匹配 ${visibleTargets.length} 个账号` : `共 ${targetOptions.length} 个账号`}
+        selectedText={`已选 ${targetAccountIds.length} 个目标账号`}
+        scopeNote={targetQuery.trim() && multiTargetCapable ? "批量操作只作用于当前筛选结果" : null}
+        actions={multiTargetCapable
+          ? [
+              { key: "all", label: targetQuery.trim() ? "全选匹配项" : "全选", disabled: targetBatchDisabled, onClick: () => batchTargets("all") },
+              { key: "invert", label: "反选", disabled: targetBatchDisabled, onClick: () => batchTargets("invert") },
+              { key: "clear", label: "清空", disabled: targetBatchDisabled, onClick: () => batchTargets("clear") },
+            ]
+          : []}
+      />
+    </div>
+  ) : undefined;
   return <>
     <Dialog open={open} onOpenChange={openChange}>
     <span className="inline-flex">
@@ -596,188 +836,152 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
         <Button size="sm" className="shrink-0 bg-brand text-brand-foreground hover:bg-brand/90" disabled={disabled} title="新增关联会话"><Link2 />新增关联会话</Button>
       </DialogTrigger>
     </span>
-    <DialogContent showCloseButton={!busy} onEscapeKeyDown={blockDismissWhileBusy} onPointerDownOutside={blockDismissWhileBusy} onInteractOutside={blockDismissWhileBusy} className="flex max-h-[min(90vh,calc(100vh-2rem))] min-w-0 flex-col overflow-hidden">
-      <DialogHeader className="shrink-0">
-        <DialogTitle>新增关联会话</DialogTitle>
-        <DialogDescription>选择一个来源账号的会话，复制到目标账号并建立关联。{client === "codebuddyIde" ? "复制前请先完全退出 CodeBuddy IDE。" : ""}</DialogDescription>
-      </DialogHeader>
-      {busy && <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 rounded-lg bg-background/85 backdrop-blur-sm">
+    <DialogContent
+      showCloseButton={!busy}
+      onEscapeKeyDown={blockDismissWhileBusy}
+      onPointerDownOutside={blockDismissWhileBusy}
+      onInteractOutside={blockDismissWhileBusy}
+      className="flex h-[min(49rem,90dvh)] w-full min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-[680px]"
+    >
+      {busy && <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 rounded-[12px] bg-background/85 backdrop-blur-sm">
         <Loader2 className="size-8 animate-spin text-primary" />
         <p className="text-sm font-medium">{linkedCopyBusyLabel(migrateCount)}</p>
+        <p className="max-w-xs text-center text-xs text-muted-foreground">{selected.size} 个会话 → {targetLabel || "目标账号"}</p>
         <p className="max-w-xs text-center text-xs text-muted-foreground">正在处理中，请勿关闭窗口</p>
       </div>}
-      <div className="flex min-h-0 flex-col gap-3 overflow-x-hidden overflow-y-auto">
-        <div className="min-w-0 space-y-1.5"><p className="text-xs font-medium">来源账号</p>
-          <Select value={sourceAccountId} onValueChange={changeSource} disabled={busy}>
-            <SelectTrigger size="sm" className="w-full min-w-0 bg-background text-xs" aria-label="选择来源账号"><SelectValue placeholder={`选择${clientAccountLabel}`} /></SelectTrigger>
-            <SelectContent>{workbuddyAccounts.map((account) => <SelectItem key={account.id} value={account.id} className="text-xs">{displayName(account)} · {variantLabel(accountVariant(account))}</SelectItem>)}</SelectContent>
-          </Select>
-          {workbuddyAccounts.length === 0 && <p className="text-xs text-muted-foreground">账号库里还没有{clientAccountLabel}。</p>}
-          {hasWorkbuddyAiAccount && (
-            <p className="text-xs text-muted-foreground">WorkBuddy 国际版暂不支持会话复制，国际版账号不会出现在候选中。</p>
-          )}
-        </div>
-        <div className="min-w-0 space-y-1.5"><p className="text-xs font-medium">来源会话</p>
-          {!sourceAccountId
-            ? <p className={`flex items-center justify-center px-3 text-center text-sm text-muted-foreground ${LINKED_TREE_MIN_H}`}>先选择来源账号，再从会话树里勾选要复制的会话。</p>
-            : sessionsLoading
-              ? <div className={`flex items-center justify-center gap-2 text-sm text-muted-foreground ${LINKED_TREE_MIN_H}`}><Loader2 className="animate-spin" />正在读取会话…</div>
-              : sessionsError
-                ? <div role="alert" className={`flex flex-col items-center justify-center gap-2 px-3 text-center ${LINKED_TREE_MIN_H}`}><p className="text-sm text-danger">{sessionsError}</p><Button variant="outline" size="sm" onClick={() => { if (sourceAccount) void loadSessions(sourceAccount); }}>重试</Button></div>
-                : sessions.length === 0
-                  ? <p className={`flex items-center justify-center px-3 text-center text-sm text-muted-foreground ${LINKED_TREE_MIN_H}`}>{linkedSessionEmptySessionsHint({ client, dataRoot })}</p>
-                  : <SessionTreeList
-                    sessions={sessions}
-                    selected={selected}
-                    expanded={expanded}
-                    onToggleSession={toggleSession}
-                    onToggleGroup={toggleGroup}
-                    onToggleExpanded={toggleExpanded}
-                    className={`max-h-[min(22rem,45vh)] overflow-y-auto pr-1 ${LINKED_TREE_MIN_H}`}
-                  />}
-        </div>
-        {auxBlocked && <div role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-2.5 text-xs">
-          <p className="font-medium text-danger">有 {auxBlocked.count} 个会话的用量记录没能写入</p>
-          <p className="mt-1 text-muted-foreground">可以仍然复制，但副本不带用量与中断记录：{SESSION_USAGE_ATTRIBUTION}，<span className="font-medium text-foreground">之后不会自动补上</span>。</p>
-          <Button variant="outline" size="sm" className="mt-2" onClick={() => void runWorkbuddyTargets(auxBlocked.retryTargetId ? [auxBlocked.retryTargetId] : targetAccountIds, { ignoreAux: true })} disabled={busy}>仍然复制（不带用量与中断记录）</Button>
-        </div>}
-        {targetResults.length > 0 && (
-          <div className="min-w-0 space-y-1.5">
-            <p className="text-xs font-medium">逐目标回执</p>
-            <ul className="max-h-[min(10rem,28vh)] space-y-1.5 overflow-y-auto pr-1">
-              {targetResults.map((result) => {
-                const account = workbuddyAccounts.find((item) => item.id === result.targetAccountId);
-                return (
-                  <li key={result.targetAccountId} className="flex items-start gap-2 rounded-md border border-border/50 p-2 text-xs">
-                    <Badge variant="secondary">{TARGET_RESULT_STATUS_LABEL[result.status]}</Badge>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium">{account ? displayName(account) : result.targetAccountId}</div>
-                      <div className="text-muted-foreground">{targetResultSummary(result)}</div>
-                      {result.errors.length > 0 ? (
-                        <div className="text-danger">
-                          {result.errors.map((item) => `${sessions.find((session) => session.id === item.id)?.title || item.id}：${item.error}`).join("；")}
-                        </div>
-                      ) : null}
-                    </div>
-                    {result.status === "failed" && (
-                      <Button size="sm" variant="outline" disabled={busy} onClick={() => retryTarget(result.targetAccountId)}>重试</Button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium">目标账号</p>
-            {multiTargetCapable && targetOptions.length > 0 && (
-              <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                <button type="button" className="hover:text-foreground" disabled={busy || !sourceAccountId} onClick={() => setTargetAccountIds(selectAllTargets(targetOptions))}>全选</button>
-                <button type="button" className="hover:text-foreground" disabled={busy || !sourceAccountId} onClick={() => setTargetAccountIds(invertTargets(targetOptions, targetAccountIds))}>反选</button>
-                <button type="button" className="hover:text-foreground" disabled={busy || !sourceAccountId} onClick={() => setTargetAccountIds(clearTargets())}>清空</button>
-                <span className="tabular-nums">已选 {targetAccountIds.length} 个</span>
+      <LinkedWizardLayout
+        scrollRef={scrollRef}
+        header={
+          <DialogHeader className="gap-1.5">
+            <DialogTitle>新增关联会话</DialogTitle>
+            <DialogDescription className="text-xs sm:text-sm">选择一个来源账号的会话，复制到目标账号并建立关联。{client === "codebuddyIde" ? "复制前请先完全退出 CodeBuddy IDE。" : ""}</DialogDescription>
+            <LinkedWizardSteps
+              step={step}
+              disabled={busy}
+              onSelect={(target) => {
+                // 头部只能回看走过的步骤；往前仍必须走主按钮（那一步有前置校验）。
+                if (busy || target >= step) return;
+                goToStep(target);
+              }}
+            />
+          </DialogHeader>
+        }
+        toolbar={toolbar}
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1 basis-full space-y-0.5 sm:basis-auto" aria-live="polite">
+              <div className="text-sm font-medium">{footerTitle}</div>
+              <div className="text-xs break-words text-muted-foreground">
+                {footerSub}{migrateHint && <span className="text-warning"> · {migrateHint}</span>}
               </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {step === 0 ? (
+                <Button variant="outline" onClick={() => openChange(false)} disabled={busy}>取消</Button>
+              ) : (
+                <Button variant="outline" onClick={stepBack} disabled={busy}>上一步</Button>
+              )}
+              {step === LINKED_WIZARD_LAST_STEP ? <DemoAction>{primaryButton}</DemoAction> : primaryButton}
+            </div>
+          </div>
+        }
+      >
+        {/* 步骤一：直接列出来源账号；选好后换成「搜索 + 批量 + 会话树」。未选来源时不渲染空树。 */}
+        {step === 0 && (showSourceGrid ? (
+          workbuddyAccounts.length === 0 ? (
+            <p className={`flex items-center justify-center px-3 text-center text-sm text-muted-foreground ${LINKED_TREE_MIN_H}`}>账号库里还没有 {clientAccountLabel}。</p>
+          ) : (
+            <LinkedAccountGrid
+              accounts={workbuddyAccounts}
+              selectedIds={sourceAccountId ? [sourceAccountId] : []}
+              mode="source"
+              disabled={busy}
+              onPick={chooseSource}
+            />
+          )
+        ) : sessionsLoading ? (
+          <div className={`flex items-center justify-center gap-2 text-sm text-muted-foreground ${LINKED_TREE_MIN_H}`}><Loader2 className="animate-spin" />正在读取会话…</div>
+        ) : sessionsError ? (
+          <div role="alert" className={`flex flex-col items-center justify-center gap-2 px-3 text-center ${LINKED_TREE_MIN_H}`}>
+            <p className="text-sm text-danger">{sessionsError}</p>
+            <Button variant="outline" size="sm" onClick={() => { if (sourceAccount) void loadSessions(sourceAccount); }}>重试</Button>
+          </div>
+        ) : sessions.length === 0 ? (
+          <p className={`flex items-center justify-center px-3 text-center text-sm text-muted-foreground ${LINKED_TREE_MIN_H}`}>{linkedSessionEmptySessionsHint({ client, dataRoot })}</p>
+        ) : visibleSessions.length === 0 ? (
+          <p className={`flex items-center justify-center px-3 text-center text-sm text-muted-foreground ${LINKED_TREE_MIN_H}`}>没有匹配的会话：换个关键词，或清空搜索再选。</p>
+        ) : (
+          <SessionTreeList
+            sessions={visibleSessions}
+            selected={selected}
+            expanded={expanded}
+            onToggleSession={toggleSession}
+            onToggleGroup={toggleGroup}
+            onToggleExpanded={toggleExpanded}
+            scrollable={false}
+          />
+        ))}
+        {/* 步骤二：双列账号网格（窄屏单列）；来源账号已在候选中被排除。 */}
+        {step === 1 && (targetOptions.length === 0 ? (
+          <p className={`flex items-center justify-center px-3 text-center text-sm text-muted-foreground ${LINKED_TREE_MIN_H}`}>{targetHint}</p>
+        ) : visibleTargets.length === 0 ? (
+          <p className={`flex items-center justify-center px-3 text-center text-sm text-muted-foreground ${LINKED_TREE_MIN_H}`}>没有匹配的账号：换个关键词，或清空搜索再选。</p>
+        ) : (
+          <div className="space-y-2">
+            <LinkedAccountGrid
+              accounts={visibleTargets}
+              selectedIds={targetAccountIds}
+              mode="target"
+              disabled={busy}
+              onPick={toggleTargetSelection}
+            />
+            {!multiTargetCapable && (
+              <p className="text-xs text-muted-foreground">该客户端每次只能复制到一个目标账号。</p>
             )}
           </div>
-          {targetOptions.length === 0 ? (
-            /* 没有可用目标账号时选择器是禁用的，必须在这里说清原因（否则用户只看到灰掉的控件）。 */
-            <p className="text-xs text-muted-foreground">{targetHint}</p>
-          ) : (
-            <ul className="max-h-[min(10rem,28vh)] space-y-1 overflow-y-auto pr-1">
-              {targetOptions.map((account) => {
-                const checked = targetAccountIds.includes(account.id);
-                return (
-                  <li key={account.id}>
-                    <label className={`flex items-center gap-2 rounded-md py-1 text-xs ${busy || !sourceAccountId ? "opacity-60" : ""}`}>
-                      <Checkbox
-                        checked={checked}
-                        disabled={busy || !sourceAccountId}
-                        onCheckedChange={() => toggleTargetSelection(account.id)}
-                        aria-label={`复制到 ${displayName(account)}`}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{displayName(account)} · {variantLabel(accountVariant(account))}</span>
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {!multiTargetCapable && sourceAccountId && targetOptions.length > 0 && (
-            <p className="text-xs text-muted-foreground">该客户端每次只能复制到一个目标账号。</p>
-          )}
-        </div>
-        {/* 复制 / 迁移预览（issue #59）：把"这次会复用还是新增""能不能迁移"摊在提交按钮之前。 */}
-        {copyPreview && copyPreview.supported && copyPreview.items.length > 0 && (
-          <div className="min-w-0 space-y-1.5">
-            <p className="text-xs font-medium">这次会怎样</p>
-            <p className="text-xs text-muted-foreground">{copyPlanSummary(copyPreview.summary)}</p>
-            <ul className="max-h-[min(10rem,28vh)] space-y-1 overflow-y-auto pr-1">
-              {copyPreview.items.map((item) => (
-                <li key={item.id} className="flex min-w-0 items-start gap-2 text-xs">
-                  <span className={COPY_PLAN_CLASS[item.plan]}>{COPY_PLAN_LABEL[item.plan]}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{item.title}</span>
-                    <span className="block text-muted-foreground">{item.reason}</span>
-                  </span>
-                  {item.migration.allowed && (
-                    <label className="flex shrink-0 items-center gap-1 text-xs">
-                      <Checkbox
-                        checked={migrateIds.has(item.id)}
-                        disabled={busy || migrateLockedReason !== null}
-                        onCheckedChange={() => toggleMigrate(item.id)}
-                        aria-label={`迁移「${item.title}」到目标账号`}
-                      />
-                      <span>迁移</span>
-                    </label>
-                  )}
-                </li>
-              ))}
-            </ul>
-            {migrateLockedReason ? (
-              <p className="text-xs text-warning">{migrateLockedReason}</p>
-            ) : copyPreview.summary.migratable > 0 ? (
-              <p className="text-xs text-warning">
-                勾选「迁移」的会话会搬到目标账号：<span className="font-medium">迁移后原账号不再显示它</span>
-                （不勾则照旧复制，两边各留一份）。
-              </p>
-            ) : null}
+        ))}
+        {/* 步骤三：真实来源 / 目标 / 数量 + 预览 + 迁移 + 附加内容；回执与兜底压在下方。 */}
+        {step === 2 && (
+          <div className="space-y-3">
+            <LinkedReviewStep
+              sourceName={sourceAccount ? displayName(sourceAccount) : ""}
+              targetNames={targetNames}
+              sessionCount={selected.size}
+              preview={copyPreview}
+              previewLoading={previewLoading}
+              previewAvailable={client === "workbuddy"}
+              migrateIds={migrateIds}
+              migrateLockedReason={migrateLockedReason}
+              onToggleMigrate={toggleMigrate}
+              disabled={busy}
+              copyMemory={copyMemory}
+              onCopyMemoryChange={(on) => { if (!busy) setCopyMemory(on); }}
+              memoryDisabled={busy || client !== "workbuddy" || !sourceAccountId || targetAccountIds.length === 0}
+            />
+            {auxBlocked && (
+              <LinkedAuxBlocked
+                count={auxBlocked.count}
+                busy={busy}
+                onIgnore={() =>
+                  void runWorkbuddyTargets(auxBlocked.retryTargetId ? [auxBlocked.retryTargetId] : targetAccountIds, {
+                    ignoreAux: true,
+                  })
+                }
+              />
+            )}
+            <LinkedTargetResults
+              results={targetResults}
+              targetNameOf={(id) => {
+                const account = workbuddyAccounts.find((item) => item.id === id);
+                return account ? displayName(account) : id;
+              }}
+              sessionTitleOf={(id) => sessions.find((session) => session.id === id)?.title || id}
+              busy={busy}
+              onRetry={retryTarget}
+            />
           </div>
         )}
-        <div className="min-w-0 space-y-1.5"><p className="text-xs font-medium">附加内容</p>
-          <label className="flex min-w-0 items-start gap-2 text-xs">
-            <Checkbox
-              className="mt-0.5"
-              checked={copyMemory}
-              disabled={busy || client !== "workbuddy" || !sourceAccountId || targetAccountIds.length === 0}
-              onCheckedChange={(state) => setCopyMemory(state === true)}
-              aria-label="同时复制工作记忆（MEMORY.md）"
-            />
-            <span className="min-w-0">
-              <span className="font-medium">同时复制工作记忆（MEMORY.md）</span>
-              <span className="mt-0.5 block text-muted-foreground">
-                把来源账号积累的长期偏好搬到目标账号：<span className="font-medium text-foreground">只追加目标里没有的行，不覆盖目标已有内容</span>。默认不勾。
-              </span>
-            </span>
-          </label>
-        </div>
-        {/* R6-08：用量归属是**静态说明**，不再给「连账本一起复制 / 不带用量」这类选项——
-            后端复制路径已默认不搬 `session_usage`，让用户选只会造出与后端不一致的预期。 */}
-        <div className="min-w-0 space-y-1.5">
-          <p className="text-xs font-medium">用量与消耗</p>
-          <SessionUsageAttributionNote />
-        </div>
-      </div>
-      <DialogFooter className="shrink-0 sm:justify-between">
-        <div className="min-w-0 space-y-0.5">
-          <div className="text-sm font-medium">已选 {selected.size} 个会话</div>
-          <div className="text-xs text-muted-foreground">{summarySub}{migrateHint && <span className="text-warning"> · {migrateHint}</span>}</div>
-        </div>
-        <div className="flex shrink-0 gap-2">
-          <Button variant="outline" onClick={() => openChange(false)} disabled={busy}>取消</Button>
-          <DemoAction><Button onClick={() => void copyAndLink()} disabled={busy || !sourceAccount || targetAccountIds.length === 0 || sourceAccount.id === targetAccountId || selected.size === 0}>{busy ? <Loader2 className="animate-spin" /> : <Link2 />}{busy ? "处理中…" : linkedCopyPrimaryLabel(migrateCount)}</Button></DemoAction>
-        </div>
-      </DialogFooter>
+      </LinkedWizardLayout>
     </DialogContent>
     </Dialog>
     {/* 「跳过坏行」的二次确认：默认焦点在「取消」上，Esc / 点遮罩 / 关窗都等于取消，
@@ -803,49 +1007,4 @@ export function AddLinkedSessionDialog({ client, variantScope, disabled, onDone,
       }}
     />
   </>;
-}
-
-/**
- * 预览分类的中文标签与配色。
- *
- * 后端只下发稳定枚举（`reuse` / `expected_new` / `needs_review`），文案与配色由前端决定：
- * 「待核验」一律用告警色，避免用户把它读成"没问题"。
- */
-const COPY_PLAN_LABEL: Record<SessionCopyPlan, string> = {
-  reuse: "复用",
-  expected_new: "新增",
-  needs_review: "待核验",
-};
-
-const COPY_PLAN_CLASS: Record<SessionCopyPlan, string> = {
-  reuse: "shrink-0 rounded border border-success-border bg-success-soft px-1.5 py-0.5 text-success-foreground",
-  expected_new: "shrink-0 rounded border border-primary-border bg-primary-soft px-1.5 py-0.5 text-primary-soft-foreground",
-  needs_review: "shrink-0 rounded border border-warning-border bg-warning-soft px-1.5 py-0.5 text-warning",
-};
-
-/**
- * 预览汇总的一句话摘要（页脚与预览区共用同一份口径）。
- *
- * 只列出非零项：三条全为 0 时返回空串，调用方据此不渲染这一行。
- */
-export function copyPlanSummary(summary: SessionCopyPreview["summary"]): string {
-  const total = summary.reuse + summary.expectedNew + summary.needsReview;
-  if (total === 0) return "";
-  const parts = [
-    summary.reuse > 0 ? `复用 ${summary.reuse}` : "",
-    summary.expectedNew > 0 ? `新增 ${summary.expectedNew}` : "",
-    summary.needsReview > 0 ? `待核验 ${summary.needsReview}` : "",
-  ].filter((part) => part !== "");
-  return `共 ${total} 条：${parts.join(" · ")}`;
-}
-
-/**
- * 「共消耗」归属的静态说明（R6-08）：复制前就把口径说清，复制后用户看到副本的
- * 「共消耗」是 0 或偏少时才不会以为丢了数据。
- *
- * 单独导出是为了让单测能直接渲染这段文案（弹窗关闭状态下 `DialogContent` 不挂载，
- * 无法通过渲染整个弹窗来断言）。文案本体来自 `@/lib/session-usage-copy`。
- */
-export function SessionUsageAttributionNote() {
-  return <p className="text-xs text-muted-foreground">{SESSION_USAGE_ATTRIBUTION_DETAIL}</p>;
 }

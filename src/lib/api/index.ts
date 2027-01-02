@@ -11,6 +11,7 @@ export * from "./credit-failure";
 export * from "./diagnostics";
 export * from "./credential";
 export * from "./accounts";
+export * from "./local-phone";
 export * from "./automation";
 export * from "./workbuddy-projects";
 export * from "./clients";

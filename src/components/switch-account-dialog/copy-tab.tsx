@@ -56,6 +56,9 @@ export function CopyTab({
           {currentUid ? "当前账号暂无普通会话" : "未检测到当前登录账号，无法列出会话"}
         </p>
       ) : (
+        // 会话树不再自己滚（`scrollable={false}`）：弹窗中间只有一条滚动条
+        // （`SWITCH_DIALOG_SCROLL_CLASS`），树再长也跟着整页滚，组头 `sticky` 贴在这条
+        // 滚动区上。`LIST_MIN_H` 只保留最小高度，让加载态 / 空态 / 少量会话的下沿大致对齐。
         <SessionTreeList
           sessions={sessions}
           selected={selected}
@@ -63,7 +66,8 @@ export function CopyTab({
           onToggleSession={onToggleSession}
           onToggleGroup={onToggleGroup}
           onToggleExpanded={onToggleExpanded}
-          className={`max-h-[min(22rem,45vh)] overflow-y-auto pr-1 ${LIST_MIN_H}`}
+          scrollable={false}
+          className={LIST_MIN_H}
         />
       )}
       {/* 认领后补齐归档（issue #61 方案 2）：本次可取消，默认不勾选（偏好只决定预勾选）。 */}

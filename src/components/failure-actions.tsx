@@ -39,8 +39,8 @@ const PROXY_SECTION_ID = "settings-updates";
  * 1. 没有动作时返回 `null`——**不留空按钮、不留空位、不留空 div**；
  * 2. `relogin` 没有落点时不渲染该按钮；
  * 3. `check_proxy` 的目标节在当前环境不可见（`settings-updates` 是
- *    `desktop-or-demo`，非演示 WebUI 没有这一节）时也不渲染——`SettingsToc` 找不到
- *    节点是静默 `return`，留着就是一个点了没反应的按钮。同理，GitHub Pages 部署用的是
+ *    `desktop-or-demo`，非演示 WebUI 没有这一节）时也不渲染——设置页的落点逻辑找不到
+ *    节点时是静默放弃，留着就是一个点了没反应的按钮。同理，GitHub Pages 部署用的是
  *    `HashRouter`（`App.tsx` 的 `pagesDemoHostingEnabled`），那里 `#` 已被路由占用、
  *    追加锚点没有可用形态，因此这种形态下同样不渲染。
  *

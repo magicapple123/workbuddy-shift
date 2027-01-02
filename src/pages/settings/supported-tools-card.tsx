@@ -43,6 +43,7 @@ export function SupportedToolsCard() {
             }
             description={tool.description}
             htmlFor={`tools-${tool.id}`}
+            row={tool.label}
           >
             <Switch
               id={`tools-${tool.id}`}

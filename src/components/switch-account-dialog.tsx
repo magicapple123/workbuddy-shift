@@ -1,19 +1,16 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, Loader2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { DialogAutoHeight } from "@/components/ui/dialog-auto-height";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import {
   countLinkGroups,
   isDirectlySyncable,
@@ -24,6 +21,14 @@ import { SessionSyncSection } from "@/components/session-sync-section";
 import { SwitchSyncSummary } from "@/components/switch-sync-summary";
 import { SwitchUnsyncedGuard } from "@/components/switch-unsynced-guard";
 import { CopyTab } from "@/components/switch-account-dialog/copy-tab";
+import { SwitchAccountFooter } from "@/components/switch-account-dialog/dialog-footer";
+import {
+  SWITCH_DIALOG_CONTENT_CLASS,
+  SWITCH_DIALOG_PANEL_CLASS,
+  SwitchDialogFrame,
+  type SwitchDialogTab,
+} from "@/components/switch-account-dialog/dialog-frame";
+import { switchFooterSummary } from "@/components/switch-account-dialog/footer-summary";
 import { LargeSessionConfirmDialog } from "@/components/switch-account-dialog/large-session-confirm-dialog";
 import { needsConfirmOf } from "@/components/switch-account-dialog/large-session-confirm";
 import { useLargeSessionConfirm } from "@/components/switch-account-dialog/use-large-session-confirm";
@@ -35,7 +40,6 @@ import { TAB_TRIGGER_CLASS, tabCount } from "@/components/switch-account-tabs";
 import * as api from "@/lib/api";
 import { displayName } from "@/lib/account-display";
 import { toggleGroupSelection, toggleSessionSelection, toggleSetKey } from "@/lib/session-selection";
-import { switchAccountSummary } from "@/lib/switch-account-summary";
 import { isDefaultArchiveSyncEnabled } from "@/lib/sync-prefs";
 import { useAuthPermissionGuard } from "@/hooks/use-auth-permission-guard";
 import { useSwitchAccountProgress } from "@/hooks/use-switch-account-progress";
@@ -83,7 +87,11 @@ export function SwitchAccountDialog({ open, onOpenChange, account, onDone }: Pro
   const [syncSelections, setSyncSelections] = useState<SessionSyncSelection[]>([]);
   const [syncGroups, setSyncGroups] = useState<SessionLinkPreviewGroup[]>([]);
   /** 当前 tab：默认关联会话；不可用时回落到复制会话。 */
-  const [tab, setTab] = useState<"links" | "copy" | "project">("links");
+  const [tab, setTab] = useState<SwitchDialogTab>("links");
+  /** 弹窗中间唯一的滚动容器（会话树 / 列表自身不再滚动）。 */
+  const scrollRef = useRef<HTMLDivElement>(null);
+  /** 每个页签各自的滚动位置（原型 `pos[]` 的做法）：切走前保存，切回时恢复。 */
+  const scrollPosRef = useRef<Record<SwitchDialogTab, number>>({ links: 0, copy: 0, project: 0 });
   /** 关联会话区块上报的状态：tab 徽标与常驻提示用。 */
   const [linksMeta, setLinksMeta] = useState<SessionLinksMeta | null>(null);
   /** 防遗忘拦截：本次弹窗内是否已确认过「不同步也切换」；只拦一次（ISS-11-B）。 */
@@ -168,6 +176,9 @@ export function SwitchAccountDialog({ open, onOpenChange, account, onDone }: Pro
     setGuardDismissed(false);
     setGuardOpen(false);
     setTab("links");
+    // 每次打开都把三个页签的滚动记忆清零，不把上一次弹窗的滚动位置带进来。
+    scrollPosRef.current = { links: 0, copy: 0, project: 0 };
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
     // 预勾选只看偏好；真正生效仍然取决于用户这一次有没有保留勾选。
     setArchiveClaimed(isDefaultArchiveSyncEnabled());
     setLoadingSessions(true);
@@ -342,10 +353,13 @@ export function SwitchAccountDialog({ open, onOpenChange, account, onDone }: Pro
   /** 覆盖项数量：底部摘要据此提示风险。 */
   const overwriteCount = linksToSync.filter((item) => item.mode === "overwrite").length;
   const linksAvailable = linksMeta?.available ?? true;
-  const { main: summaryMain, sub: summarySub } = switchAccountSummary({
+  /** 页脚摘要（独占一行）：文案口径仍来自 switchAccountSummary，这里只决定哪句当主句。 */
+  const footerSummary = switchFooterSummary({
     copyCount,
     syncCount,
     overwriteCount,
+    planItems: projectPlan?.items ?? [],
+    projectPending: projectSelected && !projectPlan,
   });
   const needsPermission = error.includes("无权限");
   const sessionsEmpty = !loadingSessions && ordinarySessions.length === 0;
@@ -363,6 +377,26 @@ export function SwitchAccountDialog({ open, onOpenChange, account, onDone }: Pro
   useEffect(() => {
     if (!linksAvailable && tab === "links") setTab("copy");
   }, [linksAvailable, tab]);
+
+  /**
+   * 切页：先把当前页的滚动位置记下来，切过去后由下面的 layout effect 恢复。
+   *
+   * 必须在 `setTab` 之前读 `scrollTop`：提交之后滚动容器里的内容已经换成新页，
+   * 再读到的就是新页（还没恢复过）的位置了。
+   */
+  function changeTab(next: SwitchDialogTab) {
+    if (next === tab) return;
+    const scroller = scrollRef.current;
+    if (scroller) scrollPosRef.current[tab] = scroller.scrollTop;
+    setTab(next);
+  }
+
+  // 切页后恢复该页各自的滚动位置（弹窗高度固定，位置只能靠记忆还原）。
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    scroller.scrollTop = scrollPosRef.current[tab];
+  }, [tab]);
 
   // 「复制会话」tab 内容：勾选即意图，提交结果由底部摘要兜底确认。
   const copyTabContent = (
@@ -407,31 +441,78 @@ export function SwitchAccountDialog({ open, onOpenChange, account, onDone }: Pro
     />
   );
 
+  /** 固定头部：标题、副标题与短摘要提示（不随页签切换滚动）。 */
+  const headerNode = (
+    <>
+      <DialogHeader className="gap-1 pr-8 text-left">
+        <DialogTitle className="text-xl">切换到「{account ? displayName(account) : "该账号"}」</DialogTitle>
+        <DialogDescription>切换时将重启 {variantAppName(accountVariant(account))}。</DialogDescription>
+      </DialogHeader>
+      {/* 顶部常驻摘要（ISS-11-A）：落后 / 分歧计数直接取预览结果，不新增接口。 */}
+      {linksAvailable && linksMeta && !linksMeta.error && linksMeta.storeStatus !== "unavailable" && (
+        <SwitchSyncSummary counts={linkCounts} droppedRemembered={linksMeta.droppedRemembered} />
+      )}
+    </>
+  );
+
+  /** 标签栏：三个页签；`role="tablist"` / `role="tab"` 与方向键切换由 Radix Tabs 提供。 */
+  const tabListNode = (
+    <>
+      {linksAvailable && (
+        <TabsTrigger value="links" className={TAB_TRIGGER_CLASS}>
+          关联会话
+          {tabCount(linksMeta?.groupCount ?? 0)}
+        </TabsTrigger>
+      )}
+      <TabsTrigger value="copy" className={TAB_TRIGGER_CLASS}>
+        复制会话
+        {tabCount(copyCount)}
+      </TabsTrigger>
+      <TabsTrigger value="project" className={TAB_TRIGGER_CLASS}>
+        项目复制/同步
+        {tabCount(switchProjects.data?.projects.length ?? 0)}
+      </TabsTrigger>
+    </>
+  );
+
+  /** 固定页脚：摘要单独占一行，下方左侧登录入口、右侧取消与确认。 */
+  const footerNode = (
+    <SwitchAccountFooter
+      summary={footerSummary}
+      busy={busy}
+      loginPreparing={loginPreparing}
+      loginDisabled={busy || loginPreparing || !account}
+      confirmDisabled={busy || (projectSelected && !projectPlan)}
+      onLogin={() => void openWorkbuddyForLogin()}
+      onCancel={() => onOpenChange(false)}
+      onConfirm={requestConfirm}
+    />
+  );
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={!busy}
-        className="flex max-h-[min(90vh,calc(100vh-2rem))] min-w-0 flex-col gap-0 overflow-hidden p-0"
-      >
-        <DialogAutoHeight>
-        <div className="flex max-h-[calc(min(90vh,100vh-2rem)-2px)] min-w-0 flex-col gap-4 p-6">
-        <DialogHeader className="shrink-0">
-          <DialogTitle>切换到「{account ? displayName(account) : "该账号"}」</DialogTitle>
-          <DialogDescription>切换时将重启 {variantAppName(accountVariant(account))}。</DialogDescription>
-        </DialogHeader>
-
-        {busy && (
-          <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 rounded-lg bg-background/85 backdrop-blur-sm">
-            <Loader2 className="size-8 animate-spin text-primary" />
-            <p className="text-sm font-medium">{progress || "正在切换账号…"}</p>
-            <p className="max-w-xs text-center text-xs text-muted-foreground">
-              正在处理中，请勿关闭窗口
-            </p>
-          </div>
-        )}
-
-        {/* min-h-0：矮窗口下压缩本区而不是裁切页脚。列表按自身 max-h 滚动；矮窗口或权限大卡时 tab 内容区可滚，避免裁切。仅当常驻提示超过剩余空间时本层滚动。 */}
-        <div className="flex min-h-0 flex-col gap-3 overflow-x-hidden overflow-y-auto">
+      {/* 固定宽高（约 640px 宽、最高 810px）：三个页签稳定同尺寸，切页不跳高。 */}
+      <DialogContent showCloseButton={!busy} className={SWITCH_DIALOG_CONTENT_CLASS}>
+        <SwitchDialogFrame
+          tab={tab}
+          onTabChange={changeTab}
+          scrollRef={scrollRef}
+          header={headerNode}
+          tabList={tabListNode}
+          footer={footerNode}
+          overlay={
+            busy ? (
+              <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background/85 backdrop-blur-sm">
+                <Loader2 className="size-8 animate-spin text-primary" />
+                <p className="text-sm font-medium">{progress || "正在切换账号…"}</p>
+                <p className="max-w-xs text-center text-xs text-muted-foreground">
+                  正在处理中，请勿关闭窗口
+                </p>
+              </div>
+            ) : null
+          }
+        >
+          {/* 以下全部落在中间唯一的滚动区里：长提示与长列表都滚到底可达，页脚始终可见。 */}
           {/* 自动化定时任务：切号后源账号的任务不再执行，必须先告诉用户（只读提示，不写库）。 */}
           {automationTasks && (
             <Alert variant="warning" className="min-w-0 shrink-0">
@@ -453,7 +534,8 @@ export function SwitchAccountDialog({ open, onOpenChange, account, onDone }: Pro
                 </span>
                 {automationTasks.enabled && (automationTasks.tasks?.length ?? 0) > 0 && (
                   <div className="mt-2 space-y-1">
-                    <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border border-border/60 p-2">
+                    {/* 任务清单不再自己滚：跟着弹窗中间那条唯一的滚动条走，任务再多也能滚到底。 */}
+                    <div className="space-y-1 rounded-md border border-border/60 p-2">
                       {automationTasks.tasks!.map((task) => (
                         <label key={task.id} className="flex cursor-pointer items-center gap-2 text-sm">
                           <input
@@ -519,117 +601,42 @@ export function SwitchAccountDialog({ open, onOpenChange, account, onDone }: Pro
             </Alert>
           )}
 
-          {/* 顶部常驻摘要（ISS-11-A）：落后 / 分歧计数直接取预览结果，不新增接口。 */}
-          {linksAvailable && linksMeta && !linksMeta.error && linksMeta.storeStatus !== "unavailable" && (
-            <SwitchSyncSummary counts={linkCounts} droppedRemembered={linksMeta.droppedRemembered} />
+          {/* forceMount：切换 tab 不得卸载其他内容，否则会重置关联、复制或项目预览选择。 */}
+          {linksAvailable && (
+            <TabsContent value="links" forceMount className={SWITCH_DIALOG_PANEL_CLASS}>
+              <SessionSyncSection
+                open={open}
+                account={account}
+                disabled={busy}
+                // WorkBuddy 侧默认勾选叠加「自动同步归档」偏好（#165 方案 3）。
+                autoArchiveDefault
+                onChange={(state) => {
+                  setSyncSelections(state.selections);
+                  setSyncGroups(state.groups);
+                }}
+                onMetaChange={setLinksMeta}
+              />
+            </TabsContent>
           )}
+          <TabsContent value="copy" forceMount className={`${SWITCH_DIALOG_PANEL_CLASS} space-y-2`}>
+            {copyTabContent}
+          </TabsContent>
+          <TabsContent value="project" forceMount className={SWITCH_DIALOG_PANEL_CLASS}>
+            {projectTabContent}
+          </TabsContent>
 
-          <Tabs
-            value={tab}
-            onValueChange={(value) => setTab(value as "links" | "copy" | "project")}
-            className="flex min-h-0 flex-col gap-3 overflow-hidden"
-          >
-            <TabsList className="h-auto w-full shrink-0 justify-start gap-5 rounded-none border-b border-border bg-transparent p-0">
-              {linksAvailable && (
-                <TabsTrigger value="links" className={TAB_TRIGGER_CLASS}>
-                  关联会话
-                  {tabCount(linksMeta?.groupCount ?? 0)}
-                </TabsTrigger>
-              )}
-              <TabsTrigger value="copy" className={TAB_TRIGGER_CLASS}>
-                复制会话
-                {tabCount(copyCount)}
-              </TabsTrigger>
-              <TabsTrigger value="project" className={TAB_TRIGGER_CLASS}>
-                项目复制/同步
-                {tabCount(switchProjects.data?.projects.length ?? 0)}
-              </TabsTrigger>
-            </TabsList>
-            {/* forceMount：切换 tab 不得卸载其他内容，否则会重置关联、复制或项目预览选择。 */}
-            {linksAvailable && (
-              <TabsContent
-                value="links"
-                forceMount
-                className="min-h-0 overflow-y-auto data-[state=inactive]:hidden data-[state=active]:animate-in data-[state=active]:fade-in-0 data-[state=active]:duration-150"
-              >
-                <SessionSyncSection
-                  open={open}
-                  account={account}
-                  disabled={busy}
-                  // WorkBuddy 侧默认勾选叠加「自动同步归档」偏好（#165 方案 3）。
-                  autoArchiveDefault
-                  onChange={(state) => {
-                    setSyncSelections(state.selections);
-                    setSyncGroups(state.groups);
-                  }}
-                  onMetaChange={setLinksMeta}
-                />
-              </TabsContent>
-            )}
-            <TabsContent
-              value="copy"
-              forceMount
-              className="min-h-0 space-y-2 overflow-y-auto data-[state=inactive]:hidden data-[state=active]:animate-in data-[state=active]:fade-in-0 data-[state=active]:duration-150"
-            >
-              {copyTabContent}
-            </TabsContent>
-            <TabsContent
-              value="project"
-              forceMount
-              className="min-h-0 overflow-y-auto data-[state=inactive]:hidden data-[state=active]:animate-in data-[state=active]:fade-in-0 data-[state=active]:duration-150"
-            >
-              {projectTabContent}
-            </TabsContent>
-          </Tabs>
-        </div>
-
-        <DialogFooter className="shrink-0 sm:justify-between">
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-sm font-medium">
-              {projectPlan
-                ? projectPlan.items.length === 1
-                  ? `项目「${projectPlan.items[0].projectName}」随本次切换处理`
-                  : `${projectPlan.items.length} 个项目随本次切换处理（${projectPlan.items.slice(0, 3).map((item) => item.projectName).join("、")}${projectPlan.items.length > 3 ? " 等" : ""}）`
-                : summaryMain}
-            </div>
-            {projectPlan && (copyCount > 0 || syncCount > 0) && <div className="text-xs text-muted-foreground">{summaryMain}</div>}
-            {summarySub && <div className="text-xs text-muted-foreground">{summarySub}</div>}
-            {projectSelected && !projectPlan && (
-              <div className="text-xs text-warning">项目已选择，请先在「项目复制/同步」里点「预览项目」</div>
-            )}
-          </div>
-          <div className="flex shrink-0 gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy || loginPreparing || !account}
-              onClick={() => void openWorkbuddyForLogin()}
-              title="切号被拦在「WorkBuddy 中尚未登录该账号」时使用：本地退出当前登录并打开登录页扫码一次（不吊销服务端会话；不是免登切号）"
-            >
-              {loginPreparing ? "准备登录页…" : "在 WorkBuddy 中登录该账号…"}
-            </Button>
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
-              取消
-            </Button>
-            <Button onClick={requestConfirm} disabled={busy || (projectSelected && !projectPlan)}>
-              {busy ? "切换中…" : "确认切换"}
-            </Button>
-          </div>
-        </DialogFooter>
-
-        {/* 防遗忘拦截（ISS-11-B）：有可快进项却一项没勾时先确认一次；同一次弹窗内只拦一次。 */}
-        <SwitchUnsyncedGuard
-          open={guardOpen}
-          count={syncableCount}
-          onProceed={() => {
-            setGuardDismissed(true);
-            setGuardOpen(false);
-            void doSwitch();
-          }}
-          onBack={() => setGuardOpen(false)}
-        />
-        </div>
-        </DialogAutoHeight>
+          {/* 防遗忘拦截（ISS-11-B）：有可快进项却一项没勾时先确认一次；同一次弹窗内只拦一次。 */}
+          <SwitchUnsyncedGuard
+            open={guardOpen}
+            count={syncableCount}
+            onProceed={() => {
+              setGuardDismissed(true);
+              setGuardOpen(false);
+              void doSwitch();
+            }}
+            onBack={() => setGuardOpen(false)}
+          />
+        </SwitchDialogFrame>
       </DialogContent>
 
       <LargeSessionConfirmDialog

@@ -210,7 +210,7 @@ export function UpdateContent() {
 
   return (
     <CardContent className="space-y-0 p-0">
-        <div className="border-b border-border/60 px-4 py-3 text-sm sm:px-5">
+        <div className="border-b border-border/60 px-4 py-3 text-sm sm:px-5" data-settings-row="当前版本">
           当前版本：<span className="font-mono">v{version || "?"}</span>
         </div>
 

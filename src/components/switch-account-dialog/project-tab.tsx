@@ -36,7 +36,8 @@ export function SwitchProjectTab({
   onChange: (plan: SwitchProjectPlan | null, selected: boolean) => void;
 }) {
   return (
-    <div className="min-h-0 space-y-3 overflow-y-auto">
+    // 不再自己 `overflow-y-auto`：滚动交给弹窗中间那条唯一的滚动区（见 `dialog-frame.tsx`）。
+    <div className="min-h-0 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">复制或同步 WorkBuddy 原生项目及选中的项目会话。</p>
         <Button type="button" variant="ghost" size="sm" disabled={busy || loading} onClick={onRefresh}>

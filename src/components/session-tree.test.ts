@@ -1,6 +1,9 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import {
+  SessionTreeList,
   buildSessionTree,
   groupSessionsBySpace,
   isWorkBuddyGeneratedSpaceName,
@@ -265,5 +268,57 @@ describe("sessionCwdTitle", () => {
   it("工作目录放进悬停文案，cwd 为空时只显示标题", () => {
     expect(sessionCwdTitle(session({ id: "a", title: "改查询", cwd: "/ws/a" }))).toBe("改查询\n/ws/a");
     expect(sessionCwdTitle(session({ id: "b", title: "改查询", cwd: "   " }))).toBe("改查询");
+  });
+});
+
+/**
+ * `SessionTreeList` 的 `scrollable` prop（006 新增，向后兼容）。
+ *
+ * 默认值 = 改造前的行为：树自己限高 + 纵向滚动（切号弹窗的复制页签等既有调用方传的
+ * className 仍是旧值，合并后逐字不变）。传 false = 由外层弹窗统一滚动，树不再自带
+ * `max-height` / `overflow-y`，避免嵌套双滚动条（三步向导的中间滚动区就是这么用的）。
+ */
+describe("SessionTreeList 的 scrollable prop（默认向后兼容）", () => {
+  const sessions: Session[] = [
+    session({ id: "t1", isPlayground: true, title: "任务一" }),
+    session({ id: "s1", cwd: "/repos/workbuddy-shift", spaceId: "space-w", spaceName: "workbuddy-shift" }),
+  ];
+
+  function renderTree(extra: Record<string, unknown> = {}): string {
+    return renderToStaticMarkup(
+      createElement(SessionTreeList, {
+        sessions,
+        selected: new Set<string>(),
+        expanded: new Set<string>(["task", "space", "space:space-w"]),
+        onToggleSession: () => {},
+        onToggleGroup: () => {},
+        onToggleExpanded: () => {},
+        ...extra,
+      }),
+    );
+  }
+
+  it("默认（不传 scrollable）保留自身限高与纵向滚动：既有调用方行为不变", () => {
+    const html = renderTree();
+    expect(html).toContain('data-scrollable="true"');
+    expect(html).toContain("max-h-[min(22rem,45vh)]");
+    expect(html).toContain("overflow-y-auto");
+  });
+
+  it("既有调用方传入的 className 仍生效（样式覆盖不丢）", () => {
+    const html = renderTree({ className: "min-h-[10rem]" });
+    expect(html).toContain("min-h-[10rem]");
+    expect(html).toContain("overflow-y-auto");
+  });
+
+  it("scrollable=false：不自带限高与滚动，由外层弹窗统一滚动", () => {
+    const html = renderTree({ scrollable: false });
+    expect(html).toContain('data-scrollable="false"');
+    expect(html).not.toContain("overflow-y-auto");
+    expect(html).not.toContain("max-h-");
+    // 内容照常渲染（分组与行都在）。
+    expect(html).toContain("任务");
+    expect(html).toContain("任务一");
+    expect(html).toContain("workbuddy-shift");
   });
 });

@@ -2,7 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import SettingsPage, { settingsBodyClass } from "./index";
+import SettingsPage from "./index";
+import { buildPanels } from "./settings-panels";
 import { SETTINGS_SECTIONS, visibleSettingsSections } from "./sections";
 
 /**
@@ -38,17 +39,25 @@ vi.mock("@/lib/api", async (importOriginal) => {
  *    漏挂一张卡不会报错，只会让 `/settings#settings-xxx` 跳到一个不存在的节点。
  */
 describe("设置页", () => {
-  it("渲染全部可见节，并保留它们的锚点 id（含合并卡里的段锚点）", () => {
+  it("渲染全部可见节、段锚点与面板标题（分类标签下按面板显示）", () => {
     const html = renderToStaticMarkup(createElement(SettingsPage));
 
     expect(html).toContain("设置");
-    for (const section of visibleSettingsSections()) {
-      expect(html, `缺少锚点 ${section.id}`).toContain(`id="${section.id}"`);
-      expect(html, `缺少标题 ${section.title}`).toContain(section.title);
+    const sections = visibleSettingsSections();
+    for (const section of sections) {
+      // 每个节都有容器（`data-settings-section` 是导入设置包 / 恢复默认的重挂载单位）。
+      expect(html, `缺少节容器 ${section.id}`).toContain(`data-settings-section="${section.id}"`);
       // 合并卡：段锚点也要真的挂在 DOM 上，否则旧深链（#settings-error-log）跳到空处。
       for (const segment of section.segments ?? []) {
         expect(html, `缺少段锚点 ${segment.id}`).toContain(`id="${segment.id}"`);
       }
+    }
+    // 面板（可折叠组）的锚点与标题：每个可见面板都要有自己的标题落点。
+    const panels = buildPanels(sections);
+    expect(panels.length).toBeGreaterThanOrEqual(sections.length);
+    for (const panel of panels) {
+      expect(html, `缺少面板锚点 ${panel.id}`).toContain(`id="${panel.id}"`);
+      expect(html, `缺少面板标题 ${panel.title}`).toContain(panel.title);
     }
   });
 
@@ -75,23 +84,26 @@ describe("设置页", () => {
   });
 
   /**
-   * 「外观」不再是独立的 h2 节，而是「外观与交互」合并卡里的第一段。
+   * 003 重排：「通用」按已确认原型拆成「外观」与「桌面与启动」两块。
    *
-   * 曾经两张卡并存且中间夹着「支持工具」，用户看到「第一个是外观、后面又有外观与交互」。
-   * 现在锁住：旧锚点仍在但只作为段存在；三段顺序固定。
+   * 注册表里仍是同一张合并卡（`settings-desktop-behavior`，三段锚点与搜索词一个没动），
+   * 只是展示层摊成两块：主题 / 积分配色 / 关联会话菜单在前，「桌面与启动」在后。
+   * 锁住：两块都在、节锚点仍能定位整块、两个段锚点仍挂在 DOM 上、顺序固定。
    */
-  it("「外观」并入「外观与交互」：旧锚点降为段锚点，三段顺序固定", () => {
+  it("通用拆成「外观」与「桌面与启动」两块，节锚点与段锚点一个不少", () => {
     const html = renderToStaticMarkup(createElement(SettingsPage));
-    expect(html).toContain('<h2 id="settings-desktop-behavior"');
-    expect(html).toContain('id="settings-appearance"');
-    // 合并前它是独立的 h2；若还在说明两张卡又分开了。
-    expect(html).not.toContain('<h2 id="settings-appearance"');
-    // 段落顺序：主题与显示 → 会话悬浮窗 → 启动设置（都不再有 h3 标题）。
-    const order = ["settings-appearance", "settings-companion", "settings-startup"].map((id) =>
-      html.indexOf(`id="${id}"`),
-    );
+    expect(html).toContain('id="settings-desktop-behavior"');
+    expect(html).toContain('<h2 id="settings-appearance"');
+    expect(html).toContain('<h2 id="settings-panel-startup"');
+    // 旧段锚点仍能定位（合并卡时期的 `/settings#settings-startup`）。
+    for (const id of ["settings-companion", "settings-startup"]) {
+      expect(html, `缺少段锚点 ${id}`).toContain(`id="${id}"`);
+    }
+    const order = ["settings-appearance", "settings-panel-startup"].map((id) => html.indexOf(`id="${id}"`));
     for (const index of order) expect(index).toBeGreaterThan(-1);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // 两块同属一个 `data-settings-section` 容器（导入设置包后一起重挂载）。
+    expect(html).toContain('data-settings-section="settings-desktop-behavior"');
   });
 
   it("合并卡内部不再出现段小标题（只有组标题与卡片标题两层）", () => {
@@ -108,22 +120,11 @@ describe("设置页", () => {
 });
 
 /**
- * 搜索空态布局（T05 缺陷 A2）：无命中时目录不渲染，若仍留着 200px 的第一列，
- * 正文会被自动塞进那 200px 里（`after-search-kaiji.png`：提示折成三行）。
+ * 003 重排：页面改成「固定顶栏（标题 + 搜索 + 五分类标签）+ 按分类显示的面板」，
+ * 原先的 200px 目录双栏（`settingsBodyClass`）随之下线。
+ * 新的信息架构（分类标签、面板折叠、搜索落点、深链）由
+ * `settings-layout-render.test.ts` 与 `settings-panels.test.ts` 覆盖。
  */
-describe("设置页主体列定义", () => {
-  it("有节时是 200px 目录 + 正文的两栏", () => {
-    const className = settingsBodyClass(true);
-    expect(className).toContain("xl:grid-cols-[200px_minmax(0,1fr)]");
-  });
-
-  it("搜索无命中时退回单列，不留 200px 的第一列", () => {
-    const className = settingsBodyClass(false);
-    expect(className).not.toContain("200px");
-    expect(className).not.toContain("grid-cols");
-    expect(className).not.toContain("xl:grid");
-  });
-});
 
 /**
  * 四个宿主形态：桌面 macOS / 桌面 Windows / WebUI / 演示页。
@@ -158,15 +159,15 @@ function visibleText(html: string): string {
 /**
  * 截出某一节的卡片 HTML。
  *
- * 每张卡的根 `<section>` 都带 `aria-labelledby="<节 id>"`（`SettingsGroup` 统一渲染），
- * 因此从该属性到**下一个**同类属性之间的片段就是这张卡（合并卡的段没有这个属性，
- * 自然算在父节里）。
+ * 每节的容器都带 `data-settings-section="<节 id>"`（页面统一渲染），因此从该属性到
+ * **下一个**同类属性之间的片段就是这一节渲染出来的全部卡片（合并卡的段、以及「通用」
+ * 拆成两块的面板都算在同一个容器里）。
  */
 function cardMarkup(html: string, id: string): string {
-  const anchor = `aria-labelledby="${id}"`;
+  const anchor = `data-settings-section="${id}"`;
   const start = html.indexOf(anchor);
   if (start < 0) return "";
-  const next = html.indexOf('aria-labelledby="', start + anchor.length);
+  const next = html.indexOf('data-settings-section="', start + anchor.length);
   return html.slice(start, next < 0 ? html.length : next);
 }
 
@@ -280,7 +281,7 @@ describe("搜索索引与渲染文案一致（防漂移门禁）", () => {
     const ids = visibleSettingsSections().map((section) => section.id);
 
     for (const section of SETTINGS_SECTIONS) {
-      const shown = html.includes(`aria-labelledby="${section.id}"`);
+      const shown = html.includes(`data-settings-section="${section.id}"`);
       expect(shown, `${section.id}（${section.availability}）的渲染与可见性不一致`).toBe(
         ids.includes(section.id),
       );

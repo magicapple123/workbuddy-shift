@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { accountIdentity, displayName } from "./account-display";
+import { accountIdentity, cardDisplayName, displayName, maskPhoneValue } from "./account-display";
 
 /**
  * R5-07：显示名七级回退。
@@ -57,5 +57,46 @@ describe("account-display", () => {
   it("accountIdentity 无邮箱时回退 UID / ID", () => {
     expect(accountIdentity({ uid: "u1" })).toBe("UID · u1");
     expect(accountIdentity({ id: "i1" })).toBe("ID · i1");
+  });
+});
+
+describe("005 手机号显示与卡片显示名", () => {
+  const base = { nickname: "林小凤", uid: "u1", id: "i1", email: "a@b.com" };
+
+  it("maskPhoneValue 把完整国内手机号遮盖为 3+4+4，遮盖串与其他格式原样返回", () => {
+    expect(maskPhoneValue("13812345678")).toBe("138****5678");
+    expect(maskPhoneValue("138****5678")).toBe("138****5678");
+    expect(maskPhoneValue("+86 138 1234 5678")).toBe("+86 138 1234 5678");
+    expect(maskPhoneValue(null)).toBeNull();
+    expect(maskPhoneValue("   ")).toBeNull();
+  });
+
+  it("未选择手机号时与 displayName 逐字一致（备注优先）", () => {
+    expect(cardDisplayName({ ...base, note: "备注" }, { fullPhone: "13012340000", maskedPhone: "130****0000", showFullOnCard: true })).toBe("备注");
+    expect(cardDisplayName({ ...base, displayField: "nickname" })).toBe("林小凤");
+  });
+
+  it("选择手机号：默认只显示遮盖号；仅明确开启且存在完整号时才显示完整号", () => {
+    const account = { ...base, displayField: "phone" as const, phoneNumber: "130****0000" };
+    expect(cardDisplayName(account, { maskedPhone: "130****0000", fullPhone: "13012340000", showFullOnCard: false })).toBe("130****0000");
+    expect(cardDisplayName(account, { maskedPhone: "130****0000", fullPhone: "13012340000", showFullOnCard: true })).toBe("13012340000");
+  });
+
+  it("本机偏好缺失（WebUI/演示/未加载）时保留遮盖：官方完整号也不直接上卡片", () => {
+    const account = { ...base, displayField: "phone" as const, note: "备注", phoneNumber: "13812345678" };
+    expect(cardDisplayName(account, null)).toBe("138****5678");
+    expect(cardDisplayName(account, {})).toBe("138****5678");
+    // 官方完整号 + 明确开启 → 显示官方完整号（官方优先）
+    expect(cardDisplayName(account, { maskedPhone: "138****5678", fullPhone: "13812345678", showFullOnCard: true })).toBe("13812345678");
+  });
+
+  it("选择手机号但没有任何号码时回退到账号名口径（不显示空）", () => {
+    const account = { ...base, displayField: "phone" as const, phoneNumber: null, note: "备注" };
+    expect(cardDisplayName(account, { maskedPhone: null, fullPhone: null, showFullOnCard: false })).toBe("备注");
+  });
+
+  it("共享 displayName 本身不感知本机补全（防明文进入通用显示名）", () => {
+    const account = { ...base, displayField: "phone" as const, phoneNumber: "130****0000" };
+    expect(displayName(account)).toBe("130****0000");
   });
 });

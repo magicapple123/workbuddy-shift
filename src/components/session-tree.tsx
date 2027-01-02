@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import type { Session } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 /**
  * WorkBuddy 会话树（切号弹窗「复制会话」、「新增关联会话」弹窗共用）：
@@ -296,10 +297,24 @@ export function buildSessionTree(sessions: Session[]): KindGroup[] {
 }
 
 /**
+ * 会话树**自带滚动**时的默认滚动类：限高 + 纵向滚动 + 右侧留白。
+ *
+ * `scrollable` 默认值（true）与改造前逐字一致，供直接使用默认滚动的调用方/测试使用；
+ * 当前两个生产调用方（切号弹窗复制页签、新增关联会话向导）都显式传 `scrollable={false}`，
+ * 由外层弹窗统一滚动（避免嵌套滚动条）。
+ */
+const TREE_SCROLL_CLASS = "max-h-[min(22rem,45vh)] overflow-y-auto pr-1";
+
+/**
  * 会话树列表：任务 / 空间（按 `space_id` 分组）分组，组头三态勾选与折叠。
  *
  * 勾选与展开集合由调用方持有；`renderTrailing` 用于行尾附加内容
  * （会话管理页展示副本状态），缺省与切号弹窗的渲染逐字一致。
+ *
+ * `scrollable`（新增，默认 `true` = 既有行为不变）：树自己带限高与纵向滚动条。
+ * 传 `false` 表示**由外层弹窗统一滚动**——树不再设 `max-height` / `overflow-y`
+ * （避免嵌套滚动条），组头的 `sticky` 也就贴在外层滚动容器上。三步向导的中间滚动区
+ * 就是这种用法。
  */
 export function SessionTreeList({
   sessions,
@@ -309,6 +324,7 @@ export function SessionTreeList({
   onToggleGroup,
   onToggleExpanded,
   renderTrailing,
+  scrollable = true,
   className,
 }: {
   sessions: Session[];
@@ -319,13 +335,22 @@ export function SessionTreeList({
   onToggleGroup: (ids: string[]) => void;
   onToggleExpanded: (key: string) => void;
   renderTrailing?: (session: Session) => ReactNode;
+  /**
+   * 树自身是否自带滚动（默认 true，与改造前一致）。
+   * 传 false 时由外层容器统一滚动，不产生嵌套滚动条。
+   */
+  scrollable?: boolean;
   className?: string;
 }) {
   // A8：分组/排序是 O(n) 的纯派生，1000+ 会话时每次勾选都重算是主要卡顿源。
   // 只在 `sessions` 变化时重建；勾选/展开只改 `selected` / `expanded`，不触发这里。
   const tree = useMemo(() => buildSessionTree(sessions), [sessions]);
   return (
-    <div className={className}>
+    <div
+      data-slot="session-tree"
+      data-scrollable={scrollable ? "true" : "false"}
+      className={cn(scrollable ? TREE_SCROLL_CLASS : "min-w-0", className)}
+    >
       {tree.map((kind) => {
         const kindOpen = expanded.has(kind.key);
         const kindSel = selectionState(kind.sessions, selected);

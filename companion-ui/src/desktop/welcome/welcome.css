@@ -1,5 +1,21 @@
-.desktop-welcome{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;pointer-events:none;z-index:20}
-.desktop-welcome #living-line{filter:drop-shadow(0 0 1px var(--wb-welcome-glow-border)) drop-shadow(0 0 .5px var(--wb-welcome-glow-border)) drop-shadow(0 0 var(--welcome-glow-radius,2px) rgb(var(--wb-welcome-glow-core-rgb) / var(--welcome-glow,0))) drop-shadow(0 0 8px rgb(var(--wb-welcome-halo-rgb) / var(--welcome-halo,0))) drop-shadow(0 0 12px rgb(var(--wb-welcome-halo-outer-rgb) / var(--welcome-halo,0)))}
+/* Shift 键仔的开场动画（任务 004）。
+   透明窗口背后是任意桌面内容，所以配色不跟应用主题的底色走：浅色主题用深墨线
+   + 亮光晕、深色主题用浅墨线 + 暗光晕，两种桌面背景上都有一圈与线条反差的光晕，
+   键帽 / 键座 / 小鞋的填充也各自成对，保证两种主题下都读得清。 */
+.desktop-welcome{
+  position:absolute;inset:0;width:100%;height:100%;overflow:hidden;pointer-events:none;z-index:20;
+  --wk-ink:#202733;--wk-fill:#ffffff;--wk-blue:#1f69ed;--wk-shadow:#8799b4;--wk-halo:#ffffffd9;
+}
+html.dark .desktop-welcome{--wk-ink:#e8eff9;--wk-fill:#1c2635;--wk-blue:#7fb2ff;--wk-shadow:#8093b0;--wk-halo:#080e17d9}
+.desktop-welcome .wk-frame{filter:drop-shadow(0 0 .8px var(--wk-halo)) drop-shadow(0 0 1.6px var(--wk-halo))}
+.desktop-welcome .wk-shadow{fill:var(--wk-shadow);stroke:none}
+.desktop-welcome .wk-shell,.desktop-welcome .wk-cap,.desktop-welcome .wk-shoe{fill:var(--wk-fill);stroke:var(--wk-ink);stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round}
+.desktop-welcome .wk-leg{fill:none;stroke:var(--wk-ink);stroke-width:2.4;stroke-linecap:round}
+.desktop-welcome .wk-eye{fill:none;stroke:var(--wk-ink);stroke-width:3.8;stroke-linecap:round}
+.desktop-welcome .wk-arrow{fill:var(--wk-fill);stroke:var(--wk-blue);stroke-width:1.8;stroke-linejoin:round}
+.desktop-welcome .wk-arrow[data-lit=true]{fill:var(--wk-blue)}
+.desktop-welcome .wk-ray-line,.desktop-welcome .wk-feed,.desktop-welcome .wk-rail-line{fill:none;stroke:var(--wk-blue);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.desktop-welcome .wk-ray-line{stroke-width:1.9}
 
 .welcome-blocking>:not(.desktop-welcome){visibility:hidden!important;pointer-events:none!important}
 .welcome-running .desktop-strip{animation:none!important}
