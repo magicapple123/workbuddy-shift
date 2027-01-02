@@ -401,6 +401,8 @@ pub fn run() {
             commands::detect_jetbrains_account,
             commands::delete_account,
             commands::update_account_display,
+            commands::get_local_phone_profiles,
+            commands::update_local_phone_profile,
             commands::oauth_start,
             commands::oauth_status,
             commands::import_local,

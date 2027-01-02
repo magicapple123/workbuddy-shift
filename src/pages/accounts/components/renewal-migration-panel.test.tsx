@@ -80,6 +80,12 @@ function controller(
     claimError: null,
     refresh: vi.fn(),
     claim: vi.fn(),
+    // 002 给控制器加了「手动刷新 / 上次检查 / 手动提示」三个字段；面板不读它们，
+    // 但类型是共享的（`RenewalOwnershipController`），桩必须补全。
+    manualRefresh: vi.fn(),
+    manualRefreshing: false,
+    lastCheckedAt: null,
+    manualFeedback: null,
   };
 }
 

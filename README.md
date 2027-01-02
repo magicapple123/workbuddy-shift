@@ -122,7 +122,7 @@ WorkBuddy 原生项目可在「关联会话 → 项目同步」中复制到同�
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/settings.png" alt="设置页：外观与交互、支持工具、凭据与权限（只读解密开、写解密关、平台探测可用）" /></td>
+    <td width="50%"><img src="docs/images/settings.png" alt="设置页：分类标签、外观、桌面与启动、支持工具等设置" /></td>
     <td width="50%"><img src="docs/images/accounts-dark.png" alt="深色模式下的账号管理：正常、需重新登录、已确认吊销、企业配额与积分取数失败的账号同屏" /></td>
   </tr>
   <tr>

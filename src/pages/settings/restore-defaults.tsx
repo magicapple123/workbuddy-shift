@@ -349,7 +349,7 @@ export function SettingsResetAllCard({ onRestored }: SettingsResetAllCardProps) 
     <SettingsGroup id="settings-reset-all" title="恢复所有设置">
       <CardContent className="space-y-0 p-0">
         <div className="border-b border-border/50 px-4 py-3 text-xs leading-5 text-muted-foreground sm:px-5">
-          把四份自动化配置与 9 项前端偏好一次恢复为出厂默认。确认后会**先自动导出一份设置包备份**，
+          把四份自动化配置与 9 项前端偏好一次恢复为出厂默认。确认后会先自动导出一份设置包备份，
           想撤回时用「更新与设置包 → 导入设置包」选那份文件即可。
         </div>
         <SettingsFieldRow

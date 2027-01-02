@@ -14,7 +14,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { formatCheckinProgress } from "@/lib/checkin-progress";
 import { cn } from "@/lib/utils";
 import type {
-  AccountMark,
   AccountMeta,
   CheckinConfig,
   CheckinSnapshot,
@@ -29,6 +28,7 @@ import { credentialChipState, reloginChipState } from "./credential-state";
 import { keepaliveOverdueChip } from "./keepalive-overdue-chip";
 import { refreshFailureChip } from "./refresh-failure-chip";
 import {
+  activeMark,
   formatLastUsedAgo,
   formatRateLimitClock,
   formatRateLimitModelShort,
@@ -124,8 +124,9 @@ export function AccountStatusChips({
     checkinProgress ? `${base}；${checkinProgress}` : base;
 
   // 1）用户标记（R5-04）：永远排在状态区首位，且钉住不被 `+N` 收起。
-  //    已过期的标记在这里被过滤掉（`activeMark`），但记录仍保留在账号库里。
-  const mark = activeMarkOf(account, now);
+  //    有效期判据只有 `formatters.activeMark` 一处（`expiresAt <= now` 即过期、`null` 是
+  //    永久标记）；已过期的标记在这里被过滤掉，但记录仍保留在账号库里（008）。
+  const mark = activeMark(account, now);
   if (mark) {
     chips.push({
       key: "mark",
@@ -392,14 +393,6 @@ export function AccountStatusChips({
       {hidden.length > 0 && <HiddenStatusChips hidden={hidden} />}
     </>
   );
-}
-
-/** 卡片上应当展示的标记（已过期返回 null，与 `formatters.activeMark` 同语义）。 */
-function activeMarkOf(account: AccountMeta, now: number): AccountMark | null {
-  const mark = account.mark;
-  if (!mark) return null;
-  if (typeof mark.expiresAt === "number" && mark.expiresAt <= now) return null;
-  return mark;
 }
 
 /**

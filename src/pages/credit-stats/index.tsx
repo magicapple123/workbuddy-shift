@@ -1044,6 +1044,9 @@ export default function CreditStatsPage() {
                 officialUsage={officialUsage}
                 range={range}
                 updatedAt={updatedAt}
+                loading={rangeLoading}
+                error={error}
+                onRetry={() => void reloadCurrentRange()}
               />
 
               {/* 次要从属折叠：首次全展开，之后按用户上次的开合恢复 */}

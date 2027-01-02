@@ -89,6 +89,29 @@ pub async fn update_account_display(account_id: String, patch: Value) -> Result<
     .map_err(|error| error.to_string())?
 }
 
+/// 桌面专属：列出所有账号的本机手机号补全视图（`{ profiles: { [accountId]: … } }`）。
+///
+/// **刻意不映射 HTTP 路由**（登记在 `scripts/check-command-routes.mjs` 的 `DESKTOP_ONLY`）：
+/// 手动补全的完整手机号只属于本机桌面渲染层，远程 WebUI 浏览器一律保留脱敏。
+#[tauri::command]
+pub async fn get_local_phone_profiles() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(account::list_local_phone_profiles)
+        .await
+        .map_err(|error| format!("读取本机号码偏好失败: {error}"))
+}
+
+/// 桌面专属：更新某账号的本机手机号补全偏好（`digits` / `showFullOnCard`）。
+///
+/// 只写 `local_phone_profiles.json`，不碰 `accounts.json`、不返回账号列表以外的字段。
+#[tauri::command]
+pub async fn update_local_phone_profile(account_id: String, patch: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        account::update_local_phone_profile(&account_id, &patch)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// POST /api/oauth/start —— 发起 OAuth 扫码登录（`variant` 缺省国内版）。
 ///
 /// `reloginAccountId`（R13 T1.4）是**加法式**参数：缺省时行为与改造前逐字一致

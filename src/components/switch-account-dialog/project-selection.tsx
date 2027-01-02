@@ -187,7 +187,8 @@ export function SwitchProjectSelection({
       <span className="font-medium">同时复制或同步项目（可多选）</span>
       <span className="text-xs text-muted-foreground">已选 {selectedCount} / {PROJECT_BATCH_LIMIT}</span>
     </div>
-    <div className="max-h-48 space-y-1 overflow-auto rounded-md border p-2">
+    {/* 项目清单不再限高滚动：项目多时由弹窗中间那条唯一的滚动区滚到底。 */}
+    <div className="space-y-1 rounded-md border p-2">
       {data.projects.map((item) => (
         <label key={item.projectId} className="flex cursor-pointer items-center gap-2">
           <Checkbox

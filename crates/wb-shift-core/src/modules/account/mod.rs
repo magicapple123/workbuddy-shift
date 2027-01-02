@@ -270,6 +270,7 @@ pub fn has_confirmed_revocation(account: &Value) -> bool {
 mod credential_presence;
 mod display;
 mod identity;
+mod local_phone;
 mod source;
 mod store;
 
@@ -283,6 +284,9 @@ pub use display::{
 pub use identity::{
     enterprise_id_of, is_enterprise_account, save_collected_account, secret_value,
     upsert_collected_account, variant_of,
+};
+pub use local_phone::{
+    list_local_phone_profiles, prune_local_phone_profiles, update_local_phone_profile,
 };
 pub use source::{
     credential_source, explicit_credential_source, set_credential_source, CredentialSource,

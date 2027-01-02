@@ -200,6 +200,7 @@ export function ClientPathsCard() {
             <div
               key={row.slot}
               id={`client-paths-${row.slot}`}
+              data-settings-row={row.label}
               /*
                * `scroll-mt-24`：这一行是账号页「选择安装位置」与 `#client-paths-<slot>`
                * 深链的落点，留出 sticky 顶栏的高度，跳过来不会只看到半行。

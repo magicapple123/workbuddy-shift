@@ -65,3 +65,45 @@ export function accountIdentity(account: DisplayableAccount): string {
   }
   return account.uid ? `UID · ${account.uid}` : `ID · ${account.id}`;
 }
+
+/** 完整国内手机号（11 位、1 开头）。 */
+function isFullCnMobile(value: string): boolean {
+  return /^1\d{10}$/.test(value);
+}
+
+/** 把号码遮盖成 `130****0000`；已是遮盖/其他格式时原样返回。 */
+export function maskPhoneValue(value: string | null | undefined): string | null {
+  const text = trimmed(value);
+  if (!text) return null;
+  if (isFullCnMobile(text)) return `${text.slice(0, 3)}****${text.slice(7)}`;
+  return text;
+}
+
+/** 账号卡片显示完整手机号所需的本地偏好（来自桌面专属的本机号码视图）。 */
+export interface CardPhonePreference {
+  maskedPhone?: string | null;
+  fullPhone?: string | null;
+  showFullOnCard?: boolean;
+}
+
+/**
+ * 账号卡片展示名（005）：在共享 [`displayName`] 口径之上只处理「选择手机号展示」这一种情况。
+ *
+ * - 未选择手机号：与 [`displayName`] 完全一致（备注优先）；
+ * - 选择手机号：默认只展示遮盖号码（`maskedPhone`，官方完整号码也先遮盖）；
+ *   只有用户在本机明确开启「在账号卡片显示完整手机号」且存在完整号码时才展示完整号码；
+ * - 本机偏好不可用（WebUI / 演示 / 未加载）时保留官方遮盖串，绝不把补全数字带进共享显示名。
+ */
+export function cardDisplayName(
+  account: DisplayableAccount,
+  phone?: CardPhonePreference | null,
+): string {
+  if (account.displayField !== "phone") return displayName(account);
+  const full = trimmed(phone?.fullPhone);
+  if (phone?.showFullOnCard && full) return full;
+  const masked = trimmed(phone?.maskedPhone);
+  if (masked) return masked;
+  const officialMasked = maskPhoneValue(account.phoneNumber);
+  if (officialMasked) return officialMasked;
+  return displayName({ ...account, displayField: "nickname" });
+}

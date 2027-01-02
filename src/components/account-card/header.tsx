@@ -12,9 +12,10 @@ import { cn } from "@/lib/utils";
 
 import type { AccountCardProps } from "./types";
 import { CompactToolMenu, type CompactToolEntry } from "./compact-tool-menu";
-import { truncateMarkText } from "./formatters";
+import { activeMark, markMenuLabel } from "./formatters";
 import { RELOGIN_MENU_LABEL, REFRESH_MENU_LABEL } from "./refresh-failure-chip";
 import { jetbrainsTooltip, vscodeExtTooltip } from "./status-chips";
+import { useMarkClock } from "./use-mark-clock";
 
 interface Props extends AccountCardProps {
   name: string;
@@ -86,8 +87,15 @@ export function AccountCardHeader({ account, compact = false, codebuddyCliActive
     .filter((kind) => !(kind === "codebuddyIde" && workbuddyActive))
     .slice(0, MAX_WATERMARKS);
 
-  /** 本地标记（R5-04）：菜单文案用它的文本；图标由状态区渲染（仅图标、无文字）。 */
-  const mark = account.mark ?? null;
+  /**
+   * 本地标记（R5-04 / 008）：菜单文案用它的文本；图标由状态区渲染（仅图标、无文字）。
+   *
+   * 「有效期内」才是编辑态：过了到期时刻就变成「添加标记」——**已经打开的菜单也要跟着变**，
+   * 所以这里不是读一次账号上的 `mark`，而是按到期时刻订阅一个定时器（`useMarkClock`）
+   * 重新判断；窗口恢复可见 / 重新获得焦点时同样会重算。
+   */
+  const markNow = useMarkClock(account.mark?.expiresAt ?? null);
+  const mark = activeMark(account, markNow);
 
   /**
    * 紧凑卡的产品切换项（R5-05）。
@@ -241,14 +249,13 @@ export function AccountCardHeader({ account, compact = false, codebuddyCliActive
         <DropdownMenuItem disabled={featuresDisabled || !onShowInfo} onSelect={() => onShowInfo?.(account)}>
           <Info />账号信息
         </DropdownMenuItem>
-        {/* R5-04：标记入口——无标记时「添加标记」，有标记时「编辑标记：{文本}」。
+        {/* R5-04 + 008：标记入口——无标记 / **标记已过期**都是「添加标记」，有效期内才是
+            「编辑标记：{文本}」。文案由 `markMenuLabel` 统一产出（与卡片隐藏判据同一份）。
             演示模式不渲染写操作菜单项（与刷新 / 签到一致）。 */}
         {!demoModeEnabled && (
           <DropdownMenuItem disabled={featuresDisabled || !onShowMark} onSelect={() => onShowMark?.(account)}>
             <Tag />
-            <span className="min-w-0 truncate">
-              {mark ? `编辑标记：${truncateMarkText(mark.text)}` : "添加标记"}
-            </span>
+            <span className="min-w-0 truncate">{markMenuLabel(mark)}</span>
           </DropdownMenuItem>
         )}
         {!demoModeEnabled && onCheckin && todayCheckedIn !== true && (

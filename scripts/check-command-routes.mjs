@@ -113,6 +113,9 @@ const DESKTOP_ONLY = new Set([
   "get_companion_enabled",
   "set_companion_enabled",
   "open_companion_settings",
+  // 手机号手动补全属于本机桌面隐私偏好：只给 Tauri 渲染层，不能经远程 WebUI 暴露。
+  "get_local_phone_profiles",
+  "update_local_phone_profile",
   // 诊断包落盘：桌面弹保存对话框后由宿主重新生成并原子写入；WebUI 用浏览器下载 /
   // 剪贴板复制（报告文本经 `get_diagnostics_report` 的 GET 路由取），不映射落盘路由。
   "export_diagnostics",

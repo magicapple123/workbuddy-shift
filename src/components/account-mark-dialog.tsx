@@ -26,13 +26,25 @@ import type {
 
 import { earliestRemainingExpiry, soonestRateLimitResetAt } from "@/pages/accounts/ordering";
 
-import { formatCreditExpiry, formatMarkClock, formatRateLimitClock, isMarkExpired } from "./account-card/formatters";
-
-/** 标记文本上限：与后端 `MARK_TEXT_MAX_CHARS` 保持一致。 */
-const MARK_TEXT_MAX_LENGTH = 16;
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
+import {
+  DEFAULT_DURATION,
+  DEFAULT_MARK_COLOR,
+  DURATION_OPTIONS,
+  MARK_TEXT_MAX_LENGTH,
+  MINUTE,
+  fromDateTimeLocalValue,
+  markDialogSeed,
+  resolveExpiry,
+  toDateTimeLocalValue,
+  type DurationKey,
+  type MarkDialogMode,
+} from "./account-mark-dialog-state";
+import {
+  formatCreditExpiry,
+  formatMarkClock,
+  formatRateLimitClock,
+  isMarkExpired,
+} from "./account-card/formatters";
 
 /** 常用标记：点击只填入文本，**不改时长**（用户可能只是换个说法）。 */
 const QUICK_TEXTS = ["即将限额", "积分将过期", "暂不使用", "待确认"] as const;
@@ -45,74 +57,6 @@ const COLOR_OPTIONS: ReadonlyArray<{ value: AccountMarkColor; label: string; dot
   { value: "success", label: "正常", dotClass: "bg-success" },
   { value: "neutral", label: "中性", dotClass: "bg-secondary-foreground" },
 ];
-
-/** 持续时间档位（默认「不自动过期」）。 */
-type DurationKey = "30m" | "2h" | "today" | "3d" | "custom" | "never";
-
-const DURATION_OPTIONS: ReadonlyArray<{ value: DurationKey; label: string }> = [
-  { value: "30m", label: "30 分钟" },
-  { value: "2h", label: "2 小时" },
-  { value: "today", label: "今天结束" },
-  { value: "3d", label: "3 天" },
-  { value: "custom", label: "自定义…" },
-  { value: "never", label: "不自动过期" },
-];
-
-/** 本地次日 00:00（「今天结束」，按本地时区计算）。 */
-function endOfToday(now: number): number {
-  const date = new Date(now);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
-}
-
-/** `<input type="datetime-local">` 的取值格式（本地时区，精确到分钟）。 */
-function toDateTimeLocalValue(ms: number): string {
-  const date = new Date(ms);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-/** `datetime-local` 文本 → 绝对毫秒；空/非法返回 `null`。 */
-function fromDateTimeLocalValue(value: string): number | null {
-  if (!value) return null;
-  const ms = new Date(value).getTime();
-  return Number.isFinite(ms) ? ms : null;
-}
-
-/**
- * 由已有的 `expiresAt` 反推档位（编辑态回显）。
- *
- * 与预设差 90 秒以内即视为该预设（用户可能是在「今天结束」附近手动改过时间），
- * 否则落到「自定义…」并用真实时间预填。
- */
-function inferDuration(expiresAt: number | null, now: number): DurationKey {
-  if (typeof expiresAt !== "number") return "never";
-  const diff = expiresAt - now;
-  const near = (ms: number) => Math.abs(diff - ms) < 90_000;
-  if (near(30 * MINUTE)) return "30m";
-  if (near(2 * HOUR)) return "2h";
-  if (near(3 * DAY)) return "3d";
-  if (Math.abs(expiresAt - endOfToday(now)) < 90_000) return "today";
-  return "custom";
-}
-
-/** 按档位算绝对到期时刻；`never` 与「自定义未填」返回 `null`（不自动过期）。 */
-function resolveExpiry(duration: DurationKey, now: number, customMs: number | null): number | null {
-  switch (duration) {
-    case "30m":
-      return now + 30 * MINUTE;
-    case "2h":
-      return now + 2 * HOUR;
-    case "today":
-      return endOfToday(now);
-    case "3d":
-      return now + 3 * DAY;
-    case "custom":
-      return customMs;
-    case "never":
-    default:
-      return null;
-  }
-}
 
 interface Props {
   open: boolean;
@@ -130,18 +74,26 @@ interface Props {
 /**
  * 账号标记对话框（R5-04）：自定义文本 + 语义色 + 到期时间，支持手动解除。
  *
- * 标记只写本机账号库（`accounts.json` 的 `mark` 字段），不同步官方；
- * 到期后卡片上的图标自动隐藏，但记录保留，再次打开本弹窗会看到「已过期」并可续期。
+ * 标记只写本机账号库（`accounts.json` 的 `mark` 字段），不同步官方；到期后卡片上的图标
+ * 自动隐藏，**底层记录仍然保留**（不删记录、不建历史库）。再次打开本弹窗时：
+ * - 记录仍在有效期内 → 「编辑标记」，回显原内容；
+ * - 记录已过期（或本来就没有）→ **空白新增态**「添加标记」，不预填旧文字 / 颜色 / 时长，
+ *   保存即覆盖那条过期记录（`update_account_display_in` 允许过期记录被新值覆盖）。
+ *
+ * 「编辑 / 新增」在打开那一刻定下来就冻结（`mode`）：弹窗开着时标记跨过到期时刻，
+ * 用户手里的草稿、标题与「移除标记」按钮都不变，绝不把正在编辑的内容清掉。
  *
  * 智能提示复用账号页排序的取值函数（`soonestRateLimitResetAt` / `earliestRemainingExpiry`），
  * 不在这里另写一份「最早恢复 / 最早到期」的逻辑。
  */
 export function AccountMarkDialog({ open, onOpenChange, account, credit, rateLimits, onSaved }: Props) {
   const [text, setText] = useState("");
-  const [color, setColor] = useState<AccountMarkColor>("warning");
-  const [duration, setDuration] = useState<DurationKey>("never");
+  const [color, setColor] = useState<AccountMarkColor>(DEFAULT_MARK_COLOR);
+  const [duration, setDuration] = useState<DurationKey>(DEFAULT_DURATION);
   const [customValue, setCustomValue] = useState("");
   const [busy, setBusy] = useState(false);
+  /** 打开那一刻定下来的形态（`create` = 空白新增，含覆盖过期记录）；打开期间不变。 */
+  const [mode, setMode] = useState<MarkDialogMode>("create");
   // 关闭时父组件会清空 account：保留最后一次的账号继续渲染，让退出动画播完再卸载。
   const [snapshot, setSnapshot] = useState<AccountMeta | null>(null);
 
@@ -154,30 +106,28 @@ export function AccountMarkDialog({ open, onOpenChange, account, credit, rateLim
     return () => window.clearInterval(timer);
   }, [open]);
 
-  // 每次打开按目标账号的现有标记重置草稿。
+  // 每次打开按目标账号的现有标记重置草稿（初值与形态由纯函数 `markDialogSeed` 决定）。
   useEffect(() => {
-    if (!open || !account) return;
-    const openedAt = Date.now();
-    setNow(openedAt);
-    const mark: AccountMark | null = account.mark ?? null;
-    setText(mark?.text ?? "");
-    setColor(mark?.color ?? "warning");
-    setBusy(false);
-    if (!mark) {
-      setDuration("never");
-      setCustomValue(toDateTimeLocalValue(openedAt + 2 * HOUR));
+    if (!open || !account) {
+      // 关掉就清回空白新增态：下一次打开的第一帧绝不会闪出上一个账号的草稿。
+      if (!open) {
+        setMode("create");
+        setText("");
+        setColor(DEFAULT_MARK_COLOR);
+        setDuration(DEFAULT_DURATION);
+        setCustomValue("");
+      }
       return;
     }
-    // 已过期的标记：保存即「续期」，默认改回「不自动过期」，由用户重新选时长。
-    const expired = isMarkExpired(mark, openedAt);
-    setDuration(expired ? "never" : inferDuration(mark.expiresAt, openedAt));
-    setCustomValue(
-      toDateTimeLocalValue(
-        typeof mark.expiresAt === "number" && mark.expiresAt > openedAt
-          ? mark.expiresAt
-          : openedAt + 2 * HOUR,
-      ),
-    );
+    const openedAt = Date.now();
+    setNow(openedAt);
+    const seed = markDialogSeed(account.mark ?? null, openedAt);
+    setMode(seed.mode);
+    setText(seed.text);
+    setColor(seed.color);
+    setDuration(seed.duration);
+    setCustomValue(seed.customValue);
+    setBusy(false);
   }, [open, account]);
 
   useEffect(() => {
@@ -212,8 +162,15 @@ export function AccountMarkDialog({ open, onOpenChange, account, credit, rateLim
   if (!current) return null;
 
   const accountId = current.id;
-  const existing = current.mark ?? null;
-  const expiredExisting = existing !== null && isMarkExpired(existing, now);
+  const existing: AccountMark | null = current.mark ?? null;
+  /**
+   * 编辑态才认那条旧记录；**新增态一律不把旧字段当编辑值**（否则「打开看到旧内容 → 顺手保存」
+   * 会把卡片上已经消失的过期标记复活）。`mode` 在打开时冻结，所以弹窗开着时跨过到期
+   * 也不会改变正在编辑的草稿。
+   */
+  const editing = mode === "edit" && existing !== null;
+  /** 打开时覆盖的是一条已过期记录：只用来提示「保存会覆盖它」，不预填任何旧值。 */
+  const overwritesExpired = mode === "create" && existing !== null && isMarkExpired(existing, now);
   const trimmedText = text.replace(/[\r\n]/g, "").trim();
   const charCount = [...text.replace(/[\r\n]/g, "")].length;
   const customMs = fromDateTimeLocalValue(customValue);
@@ -227,7 +184,7 @@ export function AccountMarkDialog({ open, onOpenChange, account, credit, rateLim
     setCustomValue(toDateTimeLocalValue(resetAt));
     if (!trimmedText) {
       setText(fillText);
-      setColor("warning");
+      setColor(DEFAULT_MARK_COLOR);
     }
   }
 
@@ -239,7 +196,8 @@ export function AccountMarkDialog({ open, onOpenChange, account, credit, rateLim
         mark: { text: trimmedText, color, expiresAt: expiry },
       });
       onSaved?.(res.account);
-      toast.success(existing ? "标记已更新" : "标记已添加", {
+      // 文案跟着**打开时冻结的形态**走，不看此刻记录是否还有效。
+      toast.success(editing ? "标记已更新" : "标记已添加", {
         description: expiry === null ? `${trimmedText}（手动解除）` : `${trimmedText}（至 ${formatMarkClock(expiry)}）`,
       });
       onOpenChange(false);
@@ -270,17 +228,17 @@ export function AccountMarkDialog({ open, onOpenChange, account, credit, rateLim
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Tag className="size-4" aria-hidden="true" />
-            {existing ? "编辑标记" : "添加标记"}
+            {editing ? "编辑标记" : "添加标记"}
           </DialogTitle>
           <DialogDescription>
             只保存在本机账号库，不同步到官方；到期后自动从卡片隐藏。
           </DialogDescription>
         </DialogHeader>
 
-        {expiredExisting && existing && (
+        {overwritesExpired && existing && (
           <p className="rounded-lg border border-warning-border bg-warning-soft px-3 py-2 text-[11px] leading-4 text-warning">
-            此标记已于 {formatMarkClock(existing.expiresAt ?? now)} 过期，卡片上已隐藏。保存后按下方选择的时长重新生效
-            （默认不自动过期）。
+            此前的标记已于 {formatMarkClock(existing.expiresAt ?? now)} 过期并从卡片隐藏。
+            下面是一张新标记；保存后会<strong>覆盖</strong>那条过期记录，不保存则原样保留。
           </p>
         )}
 
@@ -400,7 +358,9 @@ export function AccountMarkDialog({ open, onOpenChange, account, credit, rateLim
         )}
 
         <DialogFooter className="sm:justify-between">
-          {existing ? (
+          {/* 新增态不给「移除标记」：空白表单底下放一个「移除」既无对象也易误点；
+              过期记录仍在库里，保存新标记即覆盖它（提示写在表单顶部）。 */}
+          {editing ? (
             <Button variant="ghost" className="text-danger hover:bg-danger-soft hover:text-danger" disabled={busy} onClick={() => void remove()}>
               <Trash2 />
               移除标记

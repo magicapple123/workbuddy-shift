@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactElement } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 
 import * as api from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -24,72 +24,221 @@ import { RequestRhythmCard } from "./request-rhythm-card";
 import { SettingsResetAllCard } from "./restore-defaults";
 import { SettingsBundleContent } from "./settings-bundle-card";
 import { SettingsSearch } from "./settings-search";
+import { SettingsSearchResults } from "./settings-search-results";
+import { SettingsCategoryTabs, settingsCategoryPanelId, settingsTabId } from "./settings-category-tabs";
 import { SettingsSyncContent } from "./settings-sync-card";
-import { SettingsToc } from "./settings-toc";
 import { StartupContent } from "./startup-card";
 import { SupportedToolsCard } from "./supported-tools-card";
 import { TokenHistoryCard } from "./token-history-card";
 import { UpdateContent } from "./update-card";
 import { SettingsMergedCard } from "./rows";
-import { filterSections, groupSettingsSections, visibleSettingsSections } from "./sections";
+import { SettingsPanelShell, SettingsPanelsContext, type SettingsPanelsControl } from "./settings-panel-shell";
+import {
+  buildPanels,
+  defaultOpenPanelIds,
+  groupPanelsByCategory,
+  groupPanelsBySection,
+  targetRowOfAnchor,
+  type SettingsPanelSpec,
+} from "./settings-panels";
+import { initialCategoryForHash, readHashAnchor, resolveHashAnchor, resolveSettingsAnchor } from "./settings-deep-link";
+import {
+  flashSettingsAnchor,
+  SETTINGS_FOCUS_EVENT,
+  type SettingsFocusEventDetail,
+  type SettingsFocusRequest,
+} from "./settings-focus";
+import { computeSearchHits, firstSearchHit, type SettingsSearchHit } from "./settings-search-hits";
+import { resolveSearchKey } from "./settings-keys";
+import { visibleSettingsSections, type SettingsGroupId } from "./sections";
 
 /**
- * 页面主体的列定义。
+ * 设置页（003 重排）。
  *
- * 有节时才铺 `[200px_1fr]` 双栏（左目录 + 右正文）。搜索无命中时 `groups` 为空、
- * 目录不渲染，若仍留着 `200px` 的第一列，正文会被自动放进那 200px 里（T05 缺陷 A2：
- * 空态提示被折成三行）。所以空态整块退回单列，正文按 `max-w-3xl` 居中。
+ * 信息架构：
+ * - **固定顶栏**：标题 + 搜索框（`Ctrl+K` 聚焦 / `Esc` 清空 / `Enter` 打开第一条）+ 五分类标签
+ *   （通用 / 账号与同步 / 自动化 / 数据与日志 / 更新与关于，`role="tablist"`）；
+ * - **按分类显示**：五个分类的容器**全部挂载**，非当前分类用 `hidden` 隐藏——
+ *   切换分类、搜索都不卸载卡片，草稿与异步状态（配置、备份预览、客户端路径草稿）不丢，
+ *   也不会因为重挂载再读一次配置 / 再写一次盘；
+ * - **面板**（`settings-panels.ts`）：每个分类下若干块，标题 + 折叠摘要；「通用」按原型拆成
+ *   「外观」与「桌面与启动」两块；默认只展开每个分类的第一块；
+ * - **跨类逐行搜索**（`settings-search-hits.ts`）：结果带 `分类 / 组` 路径，选中后清空搜索、
+ *   切到所属分类、展开目标面板、滚到那一行并高亮 2 秒；
+ * - **深链兼容**（`settings-deep-link.ts`）：旧节 / 段 / 行级锚点（`#settings-startup`、
+ *   `#settings-keepalive` → `ka-keep-idle`、`#client-paths-<slot>`）都会切类 + 展开 + 落位；
+ *   `hashchange`（浏览器前进 / 后退）同样生效，异步内容由 `flashSettingsAnchor` 轮询等待。
+ *
+ * 环境可见性仍只在 `sections.ts` 的 `availability` 写一次：分类为空就不显示该标签。
  */
-export function settingsBodyClass(hasSections: boolean): string {
-  return hasSections
-    ? "min-w-0 xl:grid xl:grid-cols-[200px_minmax(0,1fr)] xl:items-start xl:gap-10"
-    : "min-w-0";
+
+/** macOS 桌面壳顶部 32px 的拖拽带（`App.tsx` 的同一个判断）：sticky 顶栏要把它让出来。 */
+function hasMacTitleBar(): boolean {
+  return api.isDesktop() && typeof navigator !== "undefined" && navigator.userAgent.includes("Macintosh");
 }
 
-/**
- * 深链的**行级落点**（R14 T03）：`#<节 id>` → 该节里要居中的那一行所属控件 id。
- *
- * 为什么需要行级落点：`/settings#settings-keepalive` 原本只把节标题滚到顶部
- * （`SettingsToc` 的节级落点），而总览页「改频率 →」想让人看到的是**续期间隔**这一行——
- * 卡片顶部到那一行之间还隔着「后台保活状态」三行 + 「保活频率」下拉，用户落地后仍要自己找。
- *
- * 现在只登记「续期间隔」一行（规格 T03 的唯一要求）。没有 hash、或 hash 指向其它锚点时
- * 这里**一次都不滚动**：节级落点仍归 `SettingsToc` 管，两者互不抢。
- */
-const DEEP_LINK_ROW_TARGETS: Readonly<Record<string, string>> = {
-  "settings-keepalive": "ka-keep-idle",
-};
+/** 首帧读一次 hash（SSR / 无 window 时为空串）。 */
+function currentHash(): string {
+  return typeof window === "undefined" ? "" : window.location.hash;
+}
 
-/** 行级高亮的时长（与账号页 `?focus=` 的高亮同款 2 秒）。 */
-const DEEP_LINK_HIGHLIGHT_MS = 2_000;
-/** 高亮用的类名：淡底 + 主色描边，2 秒后自动摘掉。 */
-const DEEP_LINK_HIGHLIGHT_CLASS = "bg-primary-soft ring-1 ring-primary/30";
-/** 目标行可能还没渲染（配置是异步读的）：这段时间内反复找，超时则安静放弃。 */
-const DEEP_LINK_FIND_TIMEOUT_MS = 4_000;
-/** 轮询间隔：配置加载通常在 200ms 内完成，80ms 足够细。 */
-const DEEP_LINK_FIND_POLL_MS = 80;
-
-/**
- * 设置页。
- *
- * 信息架构（T05）：
- * - **四组**（通用 / 账号与同步 / 自动化 / 桌面与维护），组内顺序由 `sections.ts` 的
- *   注册表决定——页面正文不再手写一串卡片，避免「目录顺序」与「页面顺序」两处漂移；
- * - **宽屏目录**：`xl` 以上 `[200px_1fr]` 双栏 + sticky 目录（`SettingsToc`），
- *   支持 `/settings#settings-startup` 深链；
- * - **搜索**：索引来自注册表的标题 + 行标题 + 同义词，不读 DOM。
- *
- * 环境可见性（演示模式 / WebUI / 桌面）只在 `sections.ts` 的 `availability` 写一次，
- * 渲染与目录过滤共用同一份结果，不会出现「目录里有、页面上没有」。
- */
 export default function SettingsPage() {
   const [query, setQuery] = useState("");
-  /** 导入设置包后 +1：用它给各卡片换 key，强制重新挂载并重读配置。 */
+  /** 导入设置包 / 恢复所有设置后 +1：用它给各节的容器换 key，强制重挂载并重读配置。 */
   const [reloadKey, setReloadKey] = useState(0);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  /** 落点请求的序号：同一个锚点连点两次也要重新滚一次（对象换新才会重跑 effect）。 */
+  const focusNonceRef = useRef(0);
 
   const allSections = useMemo(() => visibleSettingsSections(), []);
-  const matched = useMemo(() => filterSections(allSections, query), [allSections, query]);
-  const groups = useMemo(() => groupSettingsSections(matched), [matched]);
+  const panels = useMemo(() => buildPanels(allSections), [allSections]);
+  const categories = useMemo(() => groupPanelsByCategory(panels), [panels]);
+  const hits = useMemo(() => computeSearchHits(allSections, query), [allSections, query]);
+  const searching = query.trim().length > 0;
+
+  // 首帧就按 hash 定分类与展开态，避免「先闪一下通用、再跳到目标分类」。
+  const [activeCategory, setActiveCategory] = useState<SettingsGroupId>(() =>
+    initialCategoryForHash(currentHash(), panels),
+  );
+  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(() => {
+    const open = new Set(defaultOpenPanelIds(panels));
+    const resolved = resolveHashAnchor(currentHash(), panels);
+    if (resolved) open.add(resolved.panelId);
+    return open;
+  });
+  const [focusRequest, setFocusRequest] = useState<SettingsFocusRequest | null>(null);
+
+  const openPanel = useCallback((panelId: string) => {
+    setOpenIds((prev) => (prev.has(panelId) ? prev : new Set(prev).add(panelId)));
+  }, []);
+
+  const togglePanel = useCallback((panelId: string) => {
+    setOpenIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(panelId)) next.delete(panelId);
+      else next.add(panelId);
+      return next;
+    });
+  }, []);
+
+  const panelControl = useMemo<SettingsPanelsControl>(
+    () => ({ isOpen: (panelId) => openIds.has(panelId), toggle: togglePanel }),
+    [openIds, togglePanel],
+  );
+
+  /**
+   * 落到一个锚点：**唯一**的「切类 + 展开 + 滚到 + 高亮」入口。
+   *
+   * 深链、搜索结果、卡片内部的「去开启」全走这里，三条路径的落点行为因此完全一致。
+   * 落点目标是**整行**（`settings-focus` 按行标记定位），所以这里除了锚点还要给出行：
+   * - 有行级控件（`ka-keep-idle` / `startup-silent` / `client-paths-<slot>` …）→ 控件所在行；
+   * - 搜索结果命中某一行 → 把命中的行标题原样传下去（`options.row`），不再按锚点换算；
+   * - 其余（节 / 段锚点）→ `targetRowOfAnchor` 换算成该面板 / 该段的第一行。
+   */
+  const landOnAnchor = useCallback(
+    (rawAnchor: string, options?: { controlId?: string; row?: string }): boolean => {
+      const resolved = resolveSettingsAnchor(rawAnchor, panels);
+      if (!resolved) return false;
+      const panel = panels.find((entry) => entry.id === resolved.panelId);
+      const controlId = options?.controlId ?? resolved.controlId;
+      const row =
+        options?.row ?? (controlId ? undefined : targetRowOfAnchor(panel, resolved.anchor));
+      setQuery("");
+      setActiveCategory(resolved.categoryId);
+      openPanel(resolved.panelId);
+      focusNonceRef.current += 1;
+      setFocusRequest({
+        anchor: resolved.anchor,
+        controlId,
+        panelId: resolved.panelId,
+        row,
+        nonce: focusNonceRef.current,
+      });
+      return true;
+    },
+    [panels, openPanel],
+  );
+
+  /** 点搜索结果（含 `Enter` 打开第一条）：按**命中的那一行**落点。 */
+  const landOnHit = useCallback(
+    (hit: SettingsSearchHit) => {
+      landOnAnchor(hit.anchor, { row: hit.kind === "row" ? hit.label : undefined });
+    },
+    [landOnAnchor],
+  );
+
+  /** 深链：挂载时落一次位，之后跟随 `hashchange`（浏览器前进 / 后退）。 */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const apply = () => {
+      if (!readHashAnchor(window.location.hash)) return;
+      landOnAnchor(window.location.hash);
+    };
+    apply();
+    window.addEventListener("hashchange", apply);
+    return () => window.removeEventListener("hashchange", apply);
+  }, [landOnAnchor]);
+
+  /** 卡片内部的页内跳转（如保活卡「去开启」→ 开机自启行）：走同一条落点链。 */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onFocusRequest = (event: Event) => {
+      const detail = (event as CustomEvent<SettingsFocusEventDetail>).detail;
+      if (!detail?.anchor) return;
+      landOnAnchor(detail.anchor, { controlId: detail.controlId });
+    };
+    window.addEventListener(SETTINGS_FOCUS_EVENT, onFocusRequest);
+    return () => window.removeEventListener(SETTINGS_FOCUS_EVENT, onFocusRequest);
+  }, [landOnAnchor]);
+
+  /** 滚动 + 高亮（目标还没渲染时轮询等待，超时安静放弃）。 */
+  useEffect(() => {
+    if (!focusRequest) return;
+    return flashSettingsAnchor(focusRequest);
+  }, [focusRequest]);
+
+  /** 键盘：`Ctrl+K` 聚焦搜索、`Esc` 清空、`Enter` 打开第一条命中。 */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = resolveSearchKey({
+        key: event.key,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        hasQuery: query.trim().length > 0,
+        hasHits: hits.length > 0,
+        inSearchInput: typeof document !== "undefined" && document.activeElement === searchRef.current,
+      });
+      if (action === "focus") {
+        event.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+        return;
+      }
+      if (action === "clear") {
+        setQuery("");
+        return;
+      }
+      if (action === "submit") {
+        const hit = firstSearchHit(hits);
+        if (!hit) return;
+        event.preventDefault();
+        landOnHit(hit);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [query, hits, landOnHit]);
+
+  /** 点分类标签：退出搜索并切类（正在搜索时点标签 = 一次「清空 + 换类」）。 */
+  function selectCategory(id: SettingsGroupId) {
+    setQuery("");
+    setActiveCategory(id);
+  }
+
+  /** 点搜索结果：落在命中的那一行并高亮（面板级命中落该面板第一行）。 */
+  const selectHit = landOnHit;
 
   /**
    * 注册表 id → 卡片。用 `Record` 而不是 switch：漏写一节时这里为 undefined，
@@ -97,6 +246,9 @@ export default function SettingsPage() {
    *
    * 合并卡的键是合并后的节 id，值里按 `segments` 顺序拼出各段内容——
    * 段标题由 `SettingsMergedCard` 统一渲染，所以这里只给内容组件。
+   *
+   * 例外：`settings-desktop-behavior` 不在这里——它按原型拆成「外观」与「桌面与启动」
+   * 两块（见 `splitPanelChildren`）。
    */
   const renderers = useMemo<Record<string, () => ReactElement>>(
     () => ({
@@ -136,17 +288,6 @@ export default function SettingsPage() {
       "settings-rate-limit": () => <RateLimitCard />,
       // R14 T24：五项「请求节奏」偏好独立成节（从「外观与交互」迁出，非合并卡）。
       "settings-request-rhythm": () => <RequestRhythmCard />,
-      "settings-desktop-behavior": () => (
-        <SettingsMergedCard
-          id="settings-desktop-behavior"
-          title="外观与交互"
-          sections={[
-            { id: "settings-appearance", title: "", children: <AppearanceContent /> },
-            { id: "settings-companion", title: "", children: <CompanionContent /> },
-            { id: "settings-startup", title: "", children: <StartupContent /> },
-          ]}
-        />
-      ),
       "settings-logs": () => (
         <SettingsMergedCard
           id="settings-logs"
@@ -191,59 +332,49 @@ export default function SettingsPage() {
     [],
   );
 
+  /**
+   * 「通用」按原型拆成两块的内容（按面板 id 取）。
+   *
+   * 两块**都只是展示分组**：主题 / 配色 / 关联会话菜单与悬浮窗 / 开机自启 / 关闭到托盘
+   * 仍分别是 `AppearanceContent` / `CompanionContent` / `StartupContent`，注册表里的
+   * `settings-desktop-behavior` 节、三段锚点与搜索词一个都没动。
+   * 段锚点（`settings-companion` / `settings-startup`）用零高占位 span 挂在这里，
+   * 旧深链继续落到同一位置。
+   */
+  const splitPanelChildren = useMemo<Record<string, () => ReactElement>>(
+    () => ({
+      "settings-appearance": () => <AppearanceContent />,
+      "settings-panel-startup": () => (
+        <>
+          <span id="settings-companion" className="block scroll-mt-24" aria-hidden="true" />
+          <CompanionContent />
+          <div className="border-t border-border/50">
+            <span id="settings-startup" className="block scroll-mt-24" aria-hidden="true" />
+            <StartupContent />
+          </div>
+        </>
+      ),
+    }),
+    [],
+  );
+
+  /** 渲染一块面板：拆开的两块用页面外框，其余走各自卡片（卡片自己包 `SettingsGroup`）。 */
+  function renderPanel(panel: SettingsPanelSpec): ReactElement | null {
+    const split = splitPanelChildren[panel.id];
+    if (split) {
+      return (
+        <SettingsPanelShell key={panel.id} id={panel.id} title={panel.title}>
+          {split()}
+        </SettingsPanelShell>
+      );
+    }
+    const render = renderers[panel.sectionId];
+    return render ? <Fragment key={panel.id}>{render()}</Fragment> : null;
+  }
+
   /** 网页版（非演示）缺少桌面专属能力：页头写一行说明，避免用户找不到入口以为是缺陷。 */
   const webuiLimited = api.isWebui() && !api.isDemoMode();
-
-  /**
-   * 深链的**行级**落点（T03）：把「续期间隔」滚到视口中间并高亮 2 秒，**不改任何配置**。
-   *
-   * 时序：`SettingsToc` 的节级深链先在同一帧把节标题滚到顶部（`scrollIntoView({block:'start'})`），
-   * 本 effect 的 `requestAnimationFrame` 排在它之后，因此行级落点覆盖节级落点；等控件出现
-   * （配置异步加载，卡片在此期间只渲染「加载配置中…」）后再滚，最多等 4 秒。
-   *
-   * 只在挂载时读一次 hash：之后用户点目录或手动滚动不该被拽回来。
-   */
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const anchor = window.location.hash.replace(/^#/, "").split("?")[0];
-    const controlId = DEEP_LINK_ROW_TARGETS[anchor];
-    if (!controlId) return;
-
-    let cancelled = false;
-    let findTimer = 0;
-    let highlightTimer = 0;
-    const deadline = Date.now() + DEEP_LINK_FIND_TIMEOUT_MS;
-    /** 设置行的外层容器：控件 → 控件包裹 → 行（`rows.tsx` 的 `SettingsRow`）。 */
-    const findRow = (): HTMLElement | null => {
-      const control = document.getElementById(controlId);
-      return control?.closest<HTMLElement>("div.mx-4") ?? control?.parentElement ?? null;
-    };
-
-    const place = () => {
-      if (cancelled) return;
-      const row = findRow();
-      if (!row) {
-        if (Date.now() < deadline) findTimer = window.setTimeout(place, DEEP_LINK_FIND_POLL_MS);
-        return;
-      }
-      row.scrollIntoView({ block: "center" });
-      row.classList.add(...DEEP_LINK_HIGHLIGHT_CLASS.split(" "));
-      row.setAttribute("data-settings-deeplink-highlight", "true");
-      highlightTimer = window.setTimeout(() => {
-        row.classList.remove(...DEEP_LINK_HIGHLIGHT_CLASS.split(" "));
-        row.removeAttribute("data-settings-deeplink-highlight");
-      }, DEEP_LINK_HIGHLIGHT_MS);
-    };
-
-    const frame = window.requestAnimationFrame(place);
-
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(frame);
-      window.clearTimeout(findTimer);
-      window.clearTimeout(highlightTimer);
-    };
-  }, []);
+  const macTitleBar = hasMacTitleBar();
 
   return (
     /*
@@ -251,69 +382,83 @@ export default function SettingsPage() {
      * 提升到页面主体而不是各自持有，是因为 `saveAutoCheckinConfig` 是整份配置写回，
      * 两个 autosave 实例各持旧快照会互相覆盖（详见 `auto-checkin-card.tsx` 的注释）。
      * 它只提供状态，不改变渲染结构——每张卡的锚点与顺序仍由注册表决定。
+     *
+     * `SettingsPanelsContext`：折叠态的唯一来源。五个分类全部挂载、非当前分类 `hidden`，
+     * 折叠同理（内容 `hidden` 不卸载），因此切类 / 搜索 / 折叠都不会丢草稿或重挂载。
      */
     <CheckinConfigScope>
-      <div className="mx-auto min-w-0 w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
-        <header className="mb-8 flex flex-col gap-4 sm:mb-10 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0">
-            <h1 className="text-2xl font-semibold tracking-tight">设置</h1>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">
-              自动化、账号同步、桌面行为与本机维护的配置都在这里。
-            </p>
-            {webuiLimited ? (
-              <p className="mt-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
-                会话悬浮窗、开机自启和自动更新由桌面端提供。服务进程常驻时，后台保活、自动签到、派猫猫旅行和自动轮换可无人值守运行。
-              </p>
-            ) : null}
-          </div>
-          <SettingsSearch
-            value={query}
-            onChange={setQuery}
-            matched={matched.length}
-            total={allSections.length}
-          />
-        </header>
+      <SettingsPanelsContext.Provider value={panelControl}>
+        <div className="mx-auto min-w-0 w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
+          <header
+            className={cn(
+              "sticky top-0 z-20 -mx-4 mb-2 border-b border-border/60 bg-background/95 px-4 pt-4 backdrop-blur sm:-mx-6 sm:px-6",
+              macTitleBar && "pt-9",
+            )}
+          >
+            <div className="flex flex-col gap-3 pb-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="min-w-0">
+                <h1 className="text-2xl font-semibold tracking-tight">设置</h1>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground sm:mt-2 sm:text-sm">
+                  自动化、账号同步、桌面行为与本机维护的配置都在这里。
+                </p>
+              </div>
+              <SettingsSearch
+                value={query}
+                onChange={setQuery}
+                matched={hits.length}
+                total={allSections.length}
+                inputRef={searchRef}
+              />
+            </div>
+            <SettingsCategoryTabs
+              categories={categories}
+              activeId={searching ? null : activeCategory}
+              onSelect={selectCategory}
+            />
+          </header>
 
-        <div className={settingsBodyClass(groups.length > 0)}>
-          {groups.length > 0 ? (
-            <SettingsToc groups={groups} className="hidden xl:block" />
+          {webuiLimited ? (
+            <p className="mb-4 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
+              会话悬浮窗、开机自启和自动更新由桌面端提供。服务进程常驻时，后台保活、自动签到、派猫猫旅行和自动轮换可无人值守运行。
+            </p>
           ) : null}
 
-          <div className={cn("min-w-0 max-w-3xl space-y-10", groups.length === 0 && "mx-auto")}>
-            {groups.length === 0 ? (
-              <div className="rounded-xl border border-border/60 bg-muted/25 px-4 py-6 text-center text-sm text-muted-foreground">
-                没有匹配的设置项。换个词，或清空搜索查看全部。
-              </div>
-            ) : (
-              groups.map(({ group, sections }) => (
-                <section
-                  key={group.id}
-                  aria-labelledby={`settings-group-${group.id}`}
-                  className="min-w-0 space-y-6"
-                >
-                  <h2
-                    id={`settings-group-${group.id}`}
-                    className="px-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70"
+          {searching ? (
+            <SettingsSearchResults hits={hits} onSelect={selectHit} onClear={() => setQuery("")} />
+          ) : null}
+
+          <div hidden={searching} className="min-w-0">
+            {categories.map((entry) => (
+              <div
+                key={entry.category.id}
+                id={settingsCategoryPanelId(entry.category.id)}
+                role="tabpanel"
+                aria-labelledby={settingsTabId(entry.category.id)}
+                hidden={entry.category.id !== activeCategory}
+                className="min-w-0 space-y-8 pt-6"
+              >
+                {groupPanelsBySection(entry.panels).map((group) => (
+                  <div
+                    key={`${group.sectionId}-${reloadKey}`}
+                    data-settings-section={group.sectionId}
+                    /*
+                     * 同一节摊成多块时（「通用」），节锚点挂在整块的容器上：
+                     * 单块时节 id 已在卡片标题 `<h2>` 上，再挂一次就是重复 id。
+                     */
+                    id={group.panels.length > 1 ? group.sectionId : undefined}
+                    className={cn(
+                      "min-w-0 space-y-8",
+                      group.panels.length > 1 && "scroll-mt-24",
+                    )}
                   >
-                    {group.title}
-                  </h2>
-                  <div className="space-y-9">
-                    {sections.map((section) => {
-                      const render = renderers[section.id];
-                      if (!render) return null;
-                      return (
-                        <div key={`${section.id}-${reloadKey}`} className="min-w-0">
-                          {render()}
-                        </div>
-                      );
-                    })}
+                    {group.panels.map((panel) => renderPanel(panel))}
                   </div>
-                </section>
-              ))
-            )}
+                ))}
+              </div>
+            ))}
           </div>
         </div>
-      </div>
+      </SettingsPanelsContext.Provider>
     </CheckinConfigScope>
   );
 }

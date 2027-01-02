@@ -21,6 +21,7 @@ import {
 import { describeCurrentProcess, describeHealth, type StatusLine } from "./keepalive-state";
 import { AccordionSettingsRow, INSET_PANEL, NumberSettingRow, SettingsFieldRow, SettingsGroup } from "./rows";
 import { RestoreDefaultsRow } from "./restore-defaults";
+import { requestSettingsFocus } from "./settings-focus";
 
 /**
  * 「保活频率」档位（Q1，已拍板不得再改）。
@@ -411,13 +412,14 @@ function KeepaliveStatusRows({ keepaliveDisabled }: { keepaliveDisabled: boolean
   const health = snapshot ? describeHealth(snapshot, keepaliveDisabled) : pending;
 
   /**
-   * 未开启登录自启时的跳转：滚到「外观与交互 → 开机时静默启动到托盘」。
+   * 未开启登录自启时的跳转：落到「桌面与启动 → 开机时静默启动到托盘」那一行。
    *
-   * 用 `scrollIntoView` 而不是改 hash：设置页的深链（`/settings#settings-startup`）由
-   * `SettingsToc` 接管，这里只是一次页内滚动，不该改写地址栏（否则用户点后退会以为没反应）。
+   * 走设置页的落点事件（`requestSettingsFocus`）而不是自己 `scrollIntoView`：目标面板
+   * 可能折叠着（`hidden` 的元素没有布局），只有页面知道先展开再滚；也不改地址栏
+   * （否则用户点后退会以为没反应）。
    */
   function jumpToStartupSwitch() {
-    document.getElementById("settings-startup")?.scrollIntoView({ block: "start" });
+    requestSettingsFocus("settings-startup");
   }
 
   // 登录自启这一行在网页版没有意义：那个开关是桌面端的用户级登录项。

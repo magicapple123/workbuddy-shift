@@ -3,7 +3,7 @@ import { Bar, BarChart, CartesianGrid, Rectangle, XAxis, YAxis } from "recharts"
 import type { LucideIcon } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
-import { formatAmount, formatDate, formatDateTime } from "@/lib/format";
+import { formatAmount } from "@/lib/format";
 import { getStackedSegmentVisualLayout } from "@/lib/stacked-bar-visuals";
 import type { StatsRangeKey } from "@/lib/stats-range";
 import type {
@@ -14,6 +14,16 @@ import type {
 
 import { AccountFilterMenu } from "./account-filter-menu";
 import { chartPoints, formatChartDate, isOfficialUsageAvailable, officialAccountFor, rangeUsage } from "./data";
+import {
+  LOCAL_CALIBER_NOTE,
+  TREND_STATE_COPY,
+  deriveTrendState,
+  trendDateText,
+  trendSourceText,
+  trendTitle,
+  trendTotalText,
+} from "./trend-empty";
+import { TrendCardFooter, TrendStateBody } from "./trend-state-view";
 
 export function StatMetric({
   icon: Icon,
@@ -145,6 +155,9 @@ export function TrendChart({
   officialUsage,
   range,
   updatedAt,
+  loading = false,
+  error = null,
+  onRetry,
 }: {
   stats: CreditStatistics;
   officialUsage?: CreditOfficialUsage;
@@ -157,6 +170,18 @@ export function TrendChart({
    * 积分页必须传，否则账本模式会出现第二个「更新于」（见 `updated-at.ts`）。
    */
   updatedAt?: number | null;
+  /**
+   * 正在取数（页面 `rangeLoading`：切 90 天 / 全部这类取数窗口时）。
+   *
+   * 这段时间手里这份 `stats` 属于**上一个窗口**，画出来会与选中的范围不对应，
+   * 所以趋势卡只显示「读取中」，不显示 0、不画旧窗口的图，也不下空态结论；
+   * 数据来源、日期范围、账号筛选照常保留。
+   */
+  loading?: boolean;
+  /** 页面级取数失败原因（`error`）；非空时显示失败态与重试，不把失败写成 0。 */
+  error?: string | null;
+  /** 失败态的「重新加载」：沿用页面既有重试入口（`reloadCurrentRange`）。 */
+  onRetry?: () => void;
 }) {
   /** null = 所有账号汇总；本卡片独立，不影响其他卡片 */
   const [accountFilter, setAccountFilter] = useState<string | null>(null);
@@ -192,7 +217,9 @@ export function TrendChart({
           }
         : stats.summary);
   const basePoints = chartPoints(daily, range);
-  const hasDataSource = officialAvailable || Boolean(stats.coverageStartAt);
+  const hasSnapshot = Boolean(stats.coverageStartAt);
+  /** 本地快照覆盖终点：优先 `coverage.endAt`（真实快照时间），缺省退 `coverageEndAt`。 */
+  const coverageEndAt = stats.coverage?.endAt ?? stats.coverageEndAt ?? null;
 
   // 官方 daily 带全量模型聚合 → 层叠柱（按模型）；否则单层「本地观察」柱
   const hasModelDetail = (official?.daily ?? []).some((point) => (point.models?.length ?? 0) > 0);
@@ -213,21 +240,53 @@ export function TrendChart({
     };
   }
 
+  /**
+   * 逐日点上是否出现过非零消耗（与图上的柱子同一份数据）。
+   *
+   * 这是「有消耗」的唯一判据：全零时不再画空坐标轴（任务 009），改走空态体；
+   * 与改造前的 `hasObservedUsage` 同源，非零行为不变。
+   */
   const hasObservedUsage = chartData.some((point) => point.total > 0);
+  /** 展示状态：判定顺序与文案见 `./trend-empty`（纯函数，有单测）。 */
+  const state = deriveTrendState({
+    loading,
+    error,
+    officialStatus: official?.status ?? null,
+    hasSnapshot,
+    pointCount: chartData.length,
+    hasUsage: hasObservedUsage,
+  });
+  const copy = TREND_STATE_COPY[state];
+  const sourceText = trendSourceText({
+    official: officialAvailable,
+    rangeStart: official?.rangeStart,
+    rangeEnd: official?.rangeEnd,
+    coverageStartAt: stats.coverage?.startAt ?? stats.coverageStartAt,
+    coverageEndAt,
+  });
+  const dateText = trendDateText(state, {
+    official: officialAvailable,
+    updatedAt,
+    officialCollectedAt: official?.collectedAt,
+    generatedAt: stats.generatedAt,
+    coverageEndAt,
+  });
+
   return (
     <section className="min-w-0 space-y-2.5" aria-labelledby="trend-chart-title">
       <div className="px-1">
         <h2 id="trend-chart-title" className="text-[13px] font-medium leading-5">
-          {officialAvailable ? "官方积分消耗" : "本地观察积分消耗"}
+          {trendTitle(officialAvailable)}
         </h2>
       </div>
       <Card className="min-w-0 gap-0 overflow-hidden rounded-xl py-0 shadow-none">
         <CardHeader className="gap-0 px-4 pt-3 pb-0 sm:px-5">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-            <CardDescription className="min-w-0 text-xs">
-              {officialAvailable
-                ? `来自 WorkBuddy 官方请求用量 · ${official?.rangeStart} 至 ${official?.rangeEnd}`
-                : "只统计连续快照中余额下降的正差值；官方用量暂不可用时保留此口径。"}
+            <CardDescription
+              className="min-w-0 text-xs"
+              title={officialAvailable ? undefined : LOCAL_CALIBER_NOTE}
+            >
+              {sourceText}
             </CardDescription>
             <div className="flex max-w-full flex-wrap items-center gap-1.5">
               <AccountFilterMenu
@@ -240,15 +299,7 @@ export function TrendChart({
           </div>
         </CardHeader>
         <CardContent className="min-w-0 px-4 pt-3 pb-4 sm:px-5">
-        {!hasDataSource ? (
-          <div className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-            尚无积分快照。首次成功采集后，统计会从该时刻开始累计。
-          </div>
-        ) : chartData.length === 0 ? (
-          <div className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-            当前口径暂无可展示的观察数据。
-          </div>
-        ) : (
+        {state === "usage" ? (
           <>
             <ChartContainer config={chartConfig} className="h-56 w-full">
               <BarChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
@@ -297,21 +348,24 @@ export function TrendChart({
                 ))}
               </div>
             )}
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>
-                {hasObservedUsage
-                  ? `当前口径合计 ${formatAmount(rangeUsage(summary, daily, range))} 积分`
-                  : officialAvailable
-                    ? "官方已返回明细，当前范围暂无积分消耗"
-                    : "已采集快照，暂未观察到余额下降"}
-              </span>
-              <span>{officialAvailable
-                  ? `数据更新于 ${formatDateTime(updatedAt ?? official?.collectedAt ?? stats.generatedAt)}`
-                  : `数据覆盖至 ${formatDate(stats.generatedAt)}`}</span>
-            </div>
+            <TrendCardFooter
+              label={trendTotalText(rangeUsage(summary, daily, range))}
+              tone={copy.tone}
+              dateText={dateText}
+            />
             <p className="sr-only">
               {chartData.map((point) => `${point.date} 消耗 ${formatAmount(point.total)} 积分`).join("；")}
             </p>
+          </>
+        ) : (
+          <>
+            <TrendStateBody
+              copy={copy}
+              errorDetail={error}
+              onRetry={onRetry}
+              onResetFilter={effectiveFilter ? () => setAccountFilter(null) : undefined}
+            />
+            <TrendCardFooter label={copy.statusLabel} tone={copy.tone} dateText={dateText} />
           </>
         )}
         </CardContent>

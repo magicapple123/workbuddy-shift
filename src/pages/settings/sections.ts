@@ -672,7 +672,7 @@ export function visibleSettingsSections(): SettingsSectionSpec[] {
  * 指定 id 的节在当前环境下是否真的会渲染。
  *
  * 给「跳到某一节」的深链入口用（例如失败动作里的「检查更新代理」跳
- * `/settings#settings-updates`）：目标节不可见时 `SettingsToc` 找不到节点会静默放弃，
+ * `/settings#settings-updates`）：目标节不可见时设置页落点逻辑找不到节点会静默放弃，
  * 结果就是一个点了没反应的按钮，所以调用方必须先问这一句。未知 id 一律 `false`
  * （拼错 id 的深链同样不该渲染按钮）。
  */

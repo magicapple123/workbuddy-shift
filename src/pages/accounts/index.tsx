@@ -315,20 +315,23 @@ export default function AccountsPage() {
         onImport={() => page.setImportOpen(true)}
         onExport={() => page.setExportOpen(true)}
         onEncryptedImported={() => void page.fetchAll()}
-      />
-
-      {/* T08/T09/T10：顶部续期状态条（只读 / 迁移期 / 官方客户端持有 / 结果未知 / 已吊销）。 */}
-      <RenewalStatusBanner
-        controller={renewal}
-        // 演示模式没有后端：不给队列入口，保持截图态与改动前一致。
-        guide={
-          page.demoMode
-            ? undefined
-            : {
+        /*
+          T08/T09/T10 + 002：续期状态入口与档位标签同排（紧凑 chip + 刷新按钮，详情在浮层里）。
+          `guide` 只带**当前档位**的待处理队列（`renewalActionQueueItems`，作用域与全档位计数不同）；
+          演示模式没有后端：整块入口不渲染，保持截图态与改动前一致。
+        */
+        statusCluster={
+          page.demoMode ? undefined : (
+            <RenewalStatusBanner
+              controller={renewal}
+              variant={page.effectiveVariant ?? "cn"}
+              guide={{
                 remaining: renewalActionQueueItems.length,
                 open: migrationGuideOpen,
                 onToggle: () => setMigrationGuideOpen((open) => !open),
-              }
+              }}
+            />
+          )
         }
       />
       {migrationGuideOpen && !page.demoMode && renewalActionQueueItems.length > 0 ? (

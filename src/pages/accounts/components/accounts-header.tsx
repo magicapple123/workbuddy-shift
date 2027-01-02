@@ -31,6 +31,14 @@ interface Props {
   openingKinds: ReadonlySet<OpenClientKind>;
   /** 点击未安装的客户端：只重新探测。 */
   onRefreshClient: (kind: OpenClientKind) => void;
+  /**
+   * 与「国内版 / 国际版」档位标签**同一排**的右侧插槽（002）：续期状态入口 + 刷新按钮。
+   *
+   * 做成插槽而不是在这里 import 组件：状态入口要拿续期控制器与当前档位的处理队列，
+   * 那些都在页面层（`accounts/index.tsx`）；页头只管布局 —— 档位标签在左、状态入口在右，
+   * 窄屏换行时状态入口整块折到下一行（`flex-wrap`），不把标签挤成省略号。
+   */
+  statusCluster?: ReactNode;
 }
 
 /**
@@ -60,6 +68,7 @@ export function AccountsHeader({
   onOpenClient,
   openingKinds,
   onRefreshClient,
+  statusCluster,
 }: Props) {
   const current = status?.current;
   const workbuddyCurrentName = current ? displayName(current) : "未登录";
@@ -103,20 +112,30 @@ export function AccountsHeader({
           统一管理 WorkBuddy、CodeBuddy IDE、CodeBuddy CLI 与 VS Code CodeBuddy 插件账号、积分和签到状态。
         </p>
 
-        {availableVariants.length > 1 ? (
-          <Tabs
-            className="gap-0"
-            value={variant}
-            onValueChange={(value) => onVariantChange(normalizeVariant(value))}
-          >
-            <TabsList aria-label="WorkBuddy 档位">
-              {availableVariants.map((item) => (
-                <TabsTrigger key={item} value={item}>
-                  {variantLabel(item)}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
+        {/*
+          档位标签与续期状态入口同排（002）：原来状态是一整块大横幅，占掉首屏一块高度，
+          99% 的时间只说一句「一切正常」。现在压成同一排右侧的紧凑状态 chip + 刷新按钮，
+          详情收进浮层。只有一个档位时没有标签，状态入口仍靠右对齐（`ml-auto` 在它自己身上）。
+        */}
+        {availableVariants.length > 1 || statusCluster ? (
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            {availableVariants.length > 1 ? (
+              <Tabs
+                className="gap-0"
+                value={variant}
+                onValueChange={(value) => onVariantChange(normalizeVariant(value))}
+              >
+                <TabsList aria-label="WorkBuddy 档位">
+                  {availableVariants.map((item) => (
+                    <TabsTrigger key={item} value={item}>
+                      {variantLabel(item)}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+            ) : null}
+            {statusCluster}
+          </div>
         ) : null}
       </div>
     </header>

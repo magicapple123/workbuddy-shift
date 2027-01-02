@@ -173,6 +173,8 @@ pub fn delete_account(account_id: &str) -> Result<(), String> {
         );
         // 登录态快照也一起清：账号已不存在，留着只会在同 uid 新账号上被误恢复。
         crate::modules::credential_owner::handoff::forget(&removed);
+        // 本机手机号补全只属于本机账号：账号移除后清掉失效条目（尽力而为，不反报删除失败）。
+        super::local_phone::prune_local_phone_profiles(&load_accounts());
     }
     Ok(())
 }

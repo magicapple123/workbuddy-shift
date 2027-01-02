@@ -19,6 +19,7 @@ import {
   lastUsedAriaLabel,
   lastUsedClientLabel,
   markAriaLabel,
+  markMenuLabel,
   travelTooltip,
   truncateMarkText,
 } from "./formatters";
@@ -304,5 +305,74 @@ describe("到期文字档位与积分条同档（#50）", () => {
     ]) {
       expect(expiryTextClass(resource, EXPIRY_NOW)).toBe(expiryClass(resource.expired, resource.expiringSoon));
     }
+  });
+});
+
+/**
+ * 008｜过期标记：有效期判据只有一个入口。
+ *
+ * 三条边界必须钉死（其余地方一律走 `isMarkExpired` / `activeMark`）：
+ * 1. `expiresAt === now` **已经算过期**（含等号，到期时刻就是失效时刻）；
+ * 2. `expiresAt === null` 是「手动解除」的永久标记，永不过期（别把 null 当成 0）；
+ * 3. 过期只影响**展示**（卡片隐藏 / 菜单变「添加标记」），记录本身不动。
+ */
+describe("008 过期标记：有效性边界", () => {
+  const now = new Date(2026, 10, 20, 22, 50, 0).getTime();
+  const mark = (expiresAt: number | null) => ({
+    text: "即将限额",
+    color: "warning" as const,
+    createdAt: now - 60_000,
+    expiresAt,
+  });
+
+  it("expiresAt === now 视为过期（含等号）", () => {
+    expect(isMarkExpired(mark(now), now)).toBe(true);
+    expect(isMarkExpired(mark(now - 1), now)).toBe(true);
+    expect(isMarkExpired(mark(now + 1), now)).toBe(false);
+    expect(activeMark({ mark: mark(now) }, now)).toBeNull();
+    expect(activeMark({ mark: mark(now + 1) }, now)?.text).toBe("即将限额");
+  });
+
+  it("永久标记（expiresAt = null）一直有效，不会被误伤成过期", () => {
+    expect(isMarkExpired(mark(null), now)).toBe(false);
+    expect(isMarkExpired(mark(null), now + 365 * 24 * 3_600_000)).toBe(false);
+    expect(activeMark({ mark: mark(null) }, now + 365 * 24 * 3_600_000)?.text).toBe("即将限额");
+  });
+
+  it("没有标记 / 已过期的记录：activeMark 返回 null（卡片上不显示），记录仍在账号里", () => {
+    expect(activeMark({}, now)).toBeNull();
+    expect(activeMark({ mark: null }, now)).toBeNull();
+    const expired = { mark: mark(now - 1) };
+    expect(activeMark(expired, now)).toBeNull();
+    // 过期不删记录：账号对象上的 mark 仍在，只是没被「展示」出去。
+    expect(expired.mark.text).toBe("即将限额");
+  });
+});
+
+describe("008 过期标记：菜单文案", () => {
+  const now = Date.now();
+  const active = {
+    text: "即将限额",
+    color: "warning" as const,
+    createdAt: now,
+    expiresAt: now + 60_000,
+  };
+
+  it("有效期内是「编辑标记：文本」，过长文本按菜单宽度截断", () => {
+    expect(markMenuLabel(active)).toBe("编辑标记：即将限额");
+    expect(markMenuLabel({ ...active, text: "这是一条非常非常长的标记文本" })).toBe(
+      "编辑标记：这是一条非常非常…",
+    );
+  });
+
+  it("没有标记 / 已过期都是「添加标记」", () => {
+    expect(markMenuLabel(null)).toBe("添加标记");
+    // 过期的记录经 activeMark 过滤后就是 null → 菜单项文案随之变为「添加标记」。
+    expect(markMenuLabel(activeMark({ mark: { ...active, expiresAt: now - 1 } }, now))).toBe("添加标记");
+    expect(markMenuLabel(activeMark({ mark: { ...active, expiresAt: now } }, now))).toBe("添加标记");
+  });
+
+  it("永久标记在菜单里仍是「编辑标记」", () => {
+    expect(markMenuLabel({ ...active, expiresAt: null })).toBe("编辑标记：即将限额");
   });
 });

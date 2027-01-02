@@ -23,7 +23,7 @@ export const NAVIGATE_SETTINGS_EVENT = "navigate-settings";
  * - WebUI / 预览站：没有 Tauri 事件系统，`listen` 会 reject → 整段跳过。
  *   这不是失败路径：浏览器里本来就没有托盘，静默跳过才不打扰主界面。
  *
- * 落点沿用项目既有的 hash 深链（`SettingsToc` 挂载时读 `#settings-xxx`，
+ * 落点沿用项目既有的 hash 深链（设置页读 `#settings-xxx` 并滚动高亮到对应行，
  * 与「失败动作 → 检查更新代理」的写法一致），不新造路由。
  */
 export function useNavigateSettingsFromTray(): void {

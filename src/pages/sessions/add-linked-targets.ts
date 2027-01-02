@@ -1,4 +1,4 @@
-import type { AccountMeta, SessionCopyReport } from "@/lib/types";
+import type { AccountMeta, SessionCopyPreviewItem, SessionCopyReport } from "@/lib/types";
 
 /**
  * 「新增关联会话」弹窗的**目标账号多选**纯逻辑（ISS-08）。
@@ -16,9 +16,44 @@ export function toggleTarget(selected: readonly string[], targetId: string): str
   return selected.includes(targetId) ? rest : [...rest, targetId];
 }
 
-/** 全选：候选账号按候选顺序全部纳入。 */
+/** 目标账号的批量动作：全选 / 反选 / 清空。 */
+export type TargetBatchAction = "all" | "invert" | "clear";
+
+/**
+ * 目标账号的批量操作——**作用域是 `scope`**（界面传「当前筛选结果」）。
+ *
+ * 作用域外的已选项一条都不动：筛选后点「反选」不该把看不见的勾选也翻掉，「清空」也不该
+ * 悄悄清掉筛选外的选择。空查询时 `scope` 就是全部候选，行为与「全部全选 / 全反选 / 清空」
+ * 完全一致（既有单测锁的就是这个口径）。返回值保持勾选顺序，新增的按候选顺序追加。
+ */
+export function applyTargetBatch(
+  scope: readonly AccountMeta[],
+  selected: readonly string[],
+  action: TargetBatchAction,
+): string[] {
+  const scopeIds = scope.map((account) => account.id);
+  const inScope = new Set(scopeIds);
+  if (action === "all") {
+    const chosen = new Set(selected);
+    return [...selected, ...scopeIds.filter((id) => !chosen.has(id))];
+  }
+  if (action === "clear") {
+    return selected.filter((id) => !inScope.has(id));
+  }
+  const outside = selected.filter((id) => !inScope.has(id));
+  const chosen = new Set(selected);
+  return [...outside, ...scopeIds.filter((id) => !chosen.has(id))];
+}
+
+/**
+ * 全选：候选账号按候选顺序全部纳入。
+ *
+ * 这三个（全选 / 反选 / 清空）是 `applyTargetBatch` 在**全量作用域**下的薄包装，保留导出是
+ * 为了不改既有调用方与既有单测口径；弹窗里的批量按钮走 `applyTargetBatch` 并传入当前
+ * 筛选结果，才能带上「只作用于筛选结果」的作用域。
+ */
 export function selectAllTargets(options: readonly AccountMeta[]): string[] {
-  return options.map((account) => account.id);
+  return applyTargetBatch(options, [], "all");
 }
 
 /** 反选：候选里未选的纳入、已选的剔除，保持候选顺序。 */
@@ -26,13 +61,30 @@ export function invertTargets(
   options: readonly AccountMeta[],
   selected: readonly string[],
 ): string[] {
-  const chosen = new Set(selected);
-  return options.filter((account) => !chosen.has(account.id)).map((account) => account.id);
+  return applyTargetBatch(options, selected, "invert");
 }
 
 /** 清空选择。 */
 export function clearTargets(): string[] {
   return [];
+}
+
+/**
+ * 预览里可迁移的会话 id 集合（后端判定 `migration.allowed`，前端不猜）。
+ *
+ * 预览随勾选 / 目标变化重新拉取，用户此前勾过的迁移项必须按**最新判定**重建：
+ * 已经变成「待核验」的会话不能继续留在迁移勾选里。
+ */
+export function migratableIds(items: readonly SessionCopyPreviewItem[]): Set<string> {
+  return new Set(items.filter((item) => item.migration.allowed).map((item) => item.id));
+}
+
+/** 按最新判定裁剪迁移勾选（`pruneMigrateIds` 不会新增勾选，只会去掉不再允许的）。 */
+export function pruneMigrateIds(
+  prev: ReadonlySet<string>,
+  allowed: ReadonlySet<string>,
+): Set<string> {
+  return new Set([...prev].filter((id) => allowed.has(id)));
 }
 
 /**

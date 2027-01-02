@@ -306,12 +306,9 @@ export function SessionSyncSection({
               {`已选 ${selectedCount} / ${groups.length}`}
             </span>
           </div>
-          <div
-            className={cn(
-              "max-h-[min(24rem,50vh)] divide-y overflow-y-auto rounded-md border",
-              LIST_MIN_H,
-            )}
-          >
+          {/* 列表不再自己滚：弹窗中间只有一条滚动条（外层 `switch-dialog-scroll`），
+              会话再多也随整页一起滚，不会出现「滚动条套滚动条」。 */}
+          <div className={cn("divide-y rounded-md border", LIST_MIN_H)}>
             {groups.map((group) => (
               <SessionLinkCard
                 key={group.groupId}

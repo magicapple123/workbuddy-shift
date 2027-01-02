@@ -382,7 +382,7 @@ export function SettingsSyncContent() {
           ；覆盖前自动备份，备份失败则不写入。
         </div>
 
-        <div className="mx-4 flex items-center justify-between border-b border-border/50 py-2.5 sm:mx-5">
+        <div className="mx-4 flex items-center justify-between border-b border-border/50 py-2.5 sm:mx-5" data-settings-row="启用设置同步">
           <div className="min-w-0">
             <div className="text-sm">启用设置同步</div>
             <div className="text-xs text-muted-foreground">关闭后切号不再自动同步，也不允许手动执行。</div>
@@ -395,7 +395,7 @@ export function SettingsSyncContent() {
           />
         </div>
 
-        <div className="mx-4 flex items-center justify-between border-b border-border/50 py-2.5 sm:mx-5">
+        <div className="mx-4 flex items-center justify-between border-b border-border/50 py-2.5 sm:mx-5" data-settings-row="切号时自动同步">
           <div className="min-w-0">
             <div className="text-sm">切号时自动同步</div>
             <div className="text-xs text-muted-foreground">仅在勾选「重启客户端」的切换中生效。</div>
