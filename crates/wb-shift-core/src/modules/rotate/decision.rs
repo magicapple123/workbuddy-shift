@@ -103,6 +103,7 @@ pub fn decide_target(
     valid.sort_by_key(|c| c.urgency_key());
     let target = valid[0];
     // 3) 紧迫度检查：目标到期还早（> 阈值）→ 无需切换
+    //    目标无到期时间（长期/永不过期积分包）→ 同样无到期紧迫度，不切（避免互相来回切）。
     if let Some(target_ts) = target.soonest_expire_at {
         let remaining_ms = target_ts - now_ms();
         if remaining_ms > min_urgency_ms {
@@ -111,6 +112,8 @@ pub fn decide_target(
                 remaining_ms / (24 * 3_600_000)
             ));
         }
+    } else {
+        return Decision::Skip("候选账号积分无到期时间，无需切换".to_string());
     }
     // 4) 已是目标 → 不切
     if current_account_id == Some(target.account_id.as_str()) {
@@ -141,7 +144,8 @@ pub fn decide_target(
         if let (Some(cur_ts), Some(target_ts)) =
             (current.soonest_expire_at, target.soonest_expire_at)
         {
-            if cur_ts > 0 && target_ts < cur_ts && cur_ts - target_ts < min_gap_ms {
+            // `target_ts <= cur_ts`（含相等）：同一到期时刻差 0 小时，同样低于 min_gap 阈值。
+            if cur_ts > 0 && target_ts <= cur_ts && cur_ts - target_ts < min_gap_ms {
                 return Decision::Skip(format!(
                     "目标到期仅早 {} 小时，未达切换阈值（{} 小时）",
                     (cur_ts - target_ts) / 3_600_000,
@@ -191,5 +195,62 @@ pub(super) fn deferred_prompt_target(
     match decide_without_gate() {
         Decision::Switch(target_id) => Some(target_id),
         Decision::Skip(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR_MS: i64 = 3_600_000;
+    const DAY_MS: i64 = 24 * HOUR_MS;
+    const GAP: i64 = DAY_MS;
+    const URG: i64 = 3 * DAY_MS;
+
+    fn cand(id: &str, expire_at: Option<i64>) -> Candidate {
+        Candidate {
+            account_id: id.to_string(),
+            display_name: id.to_string(),
+            soonest_expire_at: expire_at,
+            total_remaining: 100.0,
+            valid: true,
+            error: None,
+        }
+    }
+
+    /// 防抖动契约：目标比当前早到期须超过 min_gap 才切。两者同一到期时刻（差 0 小时）
+    /// （如同一企业配额周期的 `CycleEndTime` 相同）时差异未达阈值，不应切走。
+    #[test]
+    fn equal_expiry_target_is_blocked_by_min_gap() {
+        let now = now_ms();
+        let expire = now + DAY_MS;
+        // 稳定排序下 target 为 b，当前为 a，走到第 8 步防抖动判据。
+        let candidates = vec![cand("b", Some(expire)), cand("a", Some(expire))];
+        let decision = decide_target(&candidates, Some("a"), None, 0, GAP, URG, false, 0.0);
+        assert!(
+            matches!(decision, Decision::Skip(_)),
+            "同一到期时刻（差异 0 小时）未达 min_gap 阈值，不应切换: {decision:?}"
+        );
+    }
+
+    /// 长期/永不过期积分包（`resolve_expire_at` 对远超阈值的到期时间返回 `None`，
+    /// `urgency_key` 将 `None` 排最后）没有到期紧迫度；当前账号也是 `None` 时来回切只会空转。
+    #[test]
+    fn non_expiring_candidates_do_not_pingpong() {
+        let candidates = vec![cand("a", None), cand("b", None)];
+        let decision = decide_target(&candidates, Some("b"), None, 0, GAP, URG, false, 0.0);
+        assert!(
+            matches!(decision, Decision::Skip(_)),
+            "目标积分无到期时间时不应为「防过期浪费」切走: {decision:?}"
+        );
+    }
+
+    /// 反向不误伤：当前是长期积分（无到期时间）、另一账号有临期积分时仍正常切去消化临期积分。
+    #[test]
+    fn switch_from_non_expiring_to_expiring_still_allowed() {
+        let now = now_ms();
+        let candidates = vec![cand("exp", Some(now + DAY_MS)), cand("perm", None)];
+        let decision = decide_target(&candidates, Some("perm"), None, 0, GAP, URG, false, 0.0);
+        assert_eq!(decision, Decision::Switch("exp".to_string()));
     }
 }
